@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import re
+import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,8 +22,10 @@ import aiohttp
 import groups as G
 
 from config import (
+    SVITLOBOT_API_URL,
     SVITLOBOT_CHANNELS_URL,
     SVITLOBOT_CITY_FILTER,
+    SVITLOBOT_FORCE_IPV6,
     SVITLOBOT_MIN_SENSORS,
     SVITLOBOT_OFF_THRESHOLD,
     SVITLOBOT_ON_THRESHOLD,
@@ -59,11 +62,13 @@ _DTEK = re.compile(r"дт[еэ]к", re.I)
 
 
 class SourceError(Exception):
-    """Джерело не відповіло як слід. retry_after — скільки чекати (429 / Retry-After), інакше None."""
+    """Джерело не відповіло як слід. retry_after — скільки чекати (429 / Retry-After), інакше None;
+    status — HTTP-код відповіді (None — мережа / порожня відповідь)."""
 
-    def __init__(self, msg: str, retry_after: float | None = None):
+    def __init__(self, msg: str, retry_after: float | None = None, status: int | None = None):
         super().__init__(msg)
         self.retry_after = retry_after
+        self.status = status
 
 
 @dataclass
@@ -271,16 +276,17 @@ def decide(
 # --- мережа ---
 async def _get(session: aiohttp.ClientSession, url: str, **params) -> str:
     try:
-        async with session.get(url, params=params or None) as r:
+        # allow_redirects: релей на Google Apps Script віддає 302 на script.googleusercontent.com
+        async with session.get(url, params=params or None, allow_redirects=True) as r:
             if r.status == 429:
                 ra = r.headers.get("Retry-After", "")
-                raise SourceError("429 Too Many Requests", float(ra) if ra.isdigit() else None)
+                raise SourceError("429 Too Many Requests", float(ra) if ra.isdigit() else None, status=429)
             if r.status in (401, 403):
-                raise SourceError(f"{r.status}: доступ заборонено (токен / Origin)")
+                raise SourceError(f"{r.status}: доступ заборонено (токен / Origin)", status=r.status)
             if r.status == 404:
-                raise SourceError("404: адреса не знайдена")
+                raise SourceError("404: адреса не знайдена", status=404)
             if r.status >= 400:
-                raise SourceError(f"HTTP {r.status}")
+                raise SourceError(f"HTTP {r.status}", status=r.status)
             return await r.text()
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
         raise SourceError(f"мережа: {e!r}") from e
@@ -292,13 +298,29 @@ def _origin(url: str) -> str:
     return m.group(1) + m.group(2) if m else ""
 
 
+def _connector() -> aiohttp.TCPConnector | None:
+    """SVITLOBOT_FORCE_IPV6=true -> з'єднання лише по IPv6 (коли IPv4 сервера заблокований джерелом)."""
+    return aiohttp.TCPConnector(family=socket.AF_INET6) if SVITLOBOT_FORCE_IPV6 else None
+
+
+def _session(headers: dict) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(timeout=TIMEOUT, headers=headers, connector=_connector())
+
+
 async def fetch_raw() -> str:
-    """Токен -> сирий список точок усієї країни. Будь-яка біда — SourceError (цикл бота не падає)."""
+    """Токен -> сирий список точок усієї країни. Будь-яка біда — SourceError (цикл бота не падає).
+    Заданий SVITLOBOT_API_URL — один GET на релей; він віддає той самий текст, що й getChannelsForMap."""
+    if SVITLOBOT_API_URL:
+        async with _session(HEADERS) as s:
+            raw = await _get(s, SVITLOBOT_API_URL)
+        if not raw.strip():
+            raise SourceError("релей віддав порожню відповідь")
+        return raw
     if not SVITLOBOT_TOKEN_URL or not SVITLOBOT_CHANNELS_URL:
         raise SourceError("не задані SVITLOBOT_TOKEN_URL / SVITLOBOT_CHANNELS_URL")
     origin = _origin(SVITLOBOT_CHANNELS_URL)
     headers = {**HEADERS, "Origin": origin, "Referer": origin + "/"}
-    async with aiohttp.ClientSession(timeout=TIMEOUT, headers=headers) as s:
+    async with _session(headers) as s:
         token = parse_token(await _get(s, SVITLOBOT_TOKEN_URL))
         if not token:
             raise SourceError("порожній токен")
@@ -311,7 +333,7 @@ async def fetch_points() -> list[Point]:
     return await resolve_points(await fetch_raw())
 
 
-DIR_TTL = 6 * 3600  # адреса точки -> черга з довідника: кеш на 6 год (точок сотні, опитуємо раз на 2 хв)
+DIR_TTL = 6 * 3600  # адреса точки -> черга з довідника: кеш на 6 год (точок сотні, опитуємо раз на 10 хв)
 _dir_cache: dict[str, tuple[bool, str | None, str | None]] = {}
 _dir_streets: list[str] = []
 _dir_ts = 0.0

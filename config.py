@@ -111,7 +111,14 @@ DISTRICTS = {
 SVITLOBOT_ENABLED = os.getenv("SVITLOBOT_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 SVITLOBOT_TOKEN_URL = os.getenv("SVITLOBOT_TOKEN_URL", "https://api.svitlobot.in.ua/website/getMapToken")
 SVITLOBOT_CHANNELS_URL = os.getenv("SVITLOBOT_CHANNELS_URL", "https://api.svitlobot.in.ua/website/getChannelsForMap")
-SVITLOBOT_POLL_INTERVAL = int(os.getenv("SVITLOBOT_POLL_INTERVAL") or 120)
+# штатний опит раз на 10 хв (старе SVITLOBOT_POLL_INTERVAL більше не читаємо — там лишались 120 с)
+SVITLOBOT_POLL_INTERVAL = int(os.getenv("SVITLOBOT_POLL_INTERVAL_SEC") or 600)
+# 403 / 429 від джерела — пауза на годину (довший Retry-After теж поважаємо)
+SVITLOBOT_BACKOFF_SEC = int(os.getenv("SVITLOBOT_BACKOFF_SEC") or 3600)
+# Релей / дзеркало (напр. Google Apps Script): один GET, у відповіді — той самий список точок, що й
+# getChannelsForMap; редиректи (302) слідуємо. Порожньо — ходимо напряму токен -> точки.
+SVITLOBOT_API_URL = os.getenv("SVITLOBOT_API_URL", "").strip()
+SVITLOBOT_FORCE_IPV6 = os.getenv("SVITLOBOT_FORCE_IPV6", "false").strip().lower() in ("1", "true", "yes", "on")
 # регіон у підписі групи точки: «Дніпро (ДТЕК) — група 5.1». «Група 1.1» без регіону — інші області
 SVITLOBOT_REGION = os.getenv("SVITLOBOT_REGION", "Дніпро")
 # лише точки цього міста (слово в адресі до «->»: «Дніпро -> Калинова 82»)

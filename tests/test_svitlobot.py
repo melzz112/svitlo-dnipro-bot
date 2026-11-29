@@ -184,5 +184,144 @@ class FetchTests(unittest.IsolatedAsyncioTestCase):
                     await svb.fetch_points()
 
 
+    async def test_custom_api_url_with_redirect(self):
+        """SVITLOBOT_API_URL: один GET на релей, 302 -> кінцева адреса (як у Google Apps Script), той самий парсинг."""
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        hits = []
+
+        async def relay(req):
+            hits.append(req.path)
+            raise web.HTTPFound("/echo")
+
+        async def echo(req):
+            hits.append(req.path)
+            return web.Response(text=row(1, 1) + chr(10) + row(2, 2) + chr(10) + row(3, 3))
+
+        async def forbidden(_):
+            hits.append("/token")
+            return web.Response(status=403)
+
+        app = web.Application()
+        app.add_routes([web.get("/exec", relay), web.get("/echo", echo), web.get("/token", forbidden)])
+        async with TestServer(app) as srv:
+            base = str(srv.make_url("/"))
+            with patch.object(svb, "SVITLOBOT_API_URL", base + "exec"), patch.object(svb, "SVITLOBOT_TOKEN_URL", base + "token"):
+                pts = await svb.fetch_points()
+                raw = await svb.fetch_raw()
+        self.assertEqual([p.status for p in pts], ["on", "off", "maint"])
+        self.assertEqual([p.id for p in pts], [p.id for p in await svb.resolve_points(raw)])
+        self.assertNotIn("/token", hits)  # токен не беремо — релей усе робить сам
+        self.assertEqual(hits[:2], ["/exec", "/echo"])
+
+    async def test_custom_api_url_errors(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        async def empty(_):
+            return web.Response(text="  ")
+
+        async def forbidden(_):
+            return web.Response(status=403)
+
+        app = web.Application()
+        app.add_routes([web.get("/empty", empty), web.get("/403", forbidden)])
+        async with TestServer(app) as srv:
+            for path, status_ in (("empty", None), ("403", 403)):
+                with patch.object(svb, "SVITLOBOT_API_URL", str(srv.make_url("/" + path))):
+                    with self.assertRaises(svb.SourceError) as e:
+                        await svb.fetch_raw()
+                self.assertEqual(e.exception.status, status_)
+
+    async def test_force_ipv6_connector(self):
+        import socket
+
+        with patch.object(svb, "SVITLOBOT_FORCE_IPV6", False):
+            self.assertIsNone(svb._connector())
+        with patch.object(svb, "SVITLOBOT_FORCE_IPV6", True):
+            conn = svb._connector()
+            try:
+                self.assertEqual(conn._family, socket.AF_INET6)
+            finally:
+                await conn.close()
+            with patch.object(svb.aiohttp, "ClientSession") as cs:
+                svb._session({})
+            self.assertEqual(cs.call_args.kwargs["connector"]._family, socket.AF_INET6)
+            await cs.call_args.kwargs["connector"].close()
+
+
+class ConfigTests(unittest.TestCase):
+    def _load(self, **env):
+        import importlib
+        import os
+
+        import config
+
+        keys = ("SVITLOBOT_POLL_INTERVAL_SEC", "SVITLOBOT_POLL_INTERVAL", "SVITLOBOT_BACKOFF_SEC",
+                "SVITLOBOT_API_URL", "SVITLOBOT_FORCE_IPV6")
+        clean = {k: v for k, v in os.environ.items() if k not in keys}
+        with patch.dict(os.environ, {**clean, **env}, clear=True), patch("dotenv.load_dotenv", lambda *a, **k: False):
+            return importlib.reload(config)
+
+    def tearDown(self):
+        import importlib
+
+        import config
+
+        importlib.reload(config)
+
+    def test_defaults(self):
+        c = self._load()
+        self.assertEqual(c.SVITLOBOT_POLL_INTERVAL, 600)
+        self.assertEqual(c.SVITLOBOT_BACKOFF_SEC, 3600)
+        self.assertEqual(c.SVITLOBOT_API_URL, "")
+        self.assertFalse(c.SVITLOBOT_FORCE_IPV6)
+
+    def test_env_overrides(self):
+        c = self._load(SVITLOBOT_POLL_INTERVAL_SEC="900", SVITLOBOT_BACKOFF_SEC="7200",
+                       SVITLOBOT_API_URL=" https://script.google.com/macros/s/X/exec ", SVITLOBOT_FORCE_IPV6="true")
+        self.assertEqual((c.SVITLOBOT_POLL_INTERVAL, c.SVITLOBOT_BACKOFF_SEC), (900, 7200))
+        self.assertEqual(c.SVITLOBOT_API_URL, "https://script.google.com/macros/s/X/exec")
+        self.assertTrue(c.SVITLOBOT_FORCE_IPV6)
+
+
+class BackoffTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        notifier._svb_next = notifier._svb_fails = 0
+
+    async def asyncTearDown(self):
+        notifier._svb_next = notifier._svb_fails = 0
+
+    async def _pause(self, err):
+        with (
+            patch.object(notifier, "SVITLOBOT_ENABLED", True),
+            patch.object(notifier.health, "mark", AsyncMock()),
+            patch.object(notifier.time, "monotonic", return_value=1000.0),
+            patch.object(svb, "fetch_points", AsyncMock(side_effect=err)),
+        ):
+            notifier._svb_next = 0
+            await notifier.svitlobot_check(AsyncMock())
+        return notifier._svb_next - 1000.0
+
+    async def test_403_429_hour(self):
+        self.assertEqual(await self._pause(svb.SourceError("403", status=403)), 3600)
+        self.assertEqual(await self._pause(svb.SourceError("429", 90, status=429)), 3600)
+        self.assertEqual(await self._pause(svb.SourceError("429", 7200, status=429)), 7200)  # довший Retry-After
+
+    async def test_poll_interval_600(self):
+        with (
+            patch.object(notifier, "SVITLOBOT_ENABLED", True),
+            patch.object(notifier.health, "mark", AsyncMock()),
+            patch.object(notifier.time, "monotonic", return_value=1000.0),
+            patch.object(svb, "fetch_points", AsyncMock(return_value=[])),
+            patch.object(svb, "apply", AsyncMock(return_value=[])),
+        ):
+            await notifier.svitlobot_check(AsyncMock())
+        self.assertEqual(notifier.SVITLOBOT_POLL_INTERVAL, 600)
+        self.assertEqual(notifier._svb_next - 1000.0, 600)
+        self.assertEqual(await self._pause(svb.SourceError("мережа")), 1200)  # інша біда — 2× інтервалу
+
+
 if __name__ == "__main__":
     unittest.main()
