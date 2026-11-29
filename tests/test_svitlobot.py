@@ -4,6 +4,7 @@
 import json
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -12,6 +13,41 @@ import notifier
 import status
 import svitlobot as svb
 from svitlobot import SEP, GroupStat
+
+
+class _CffiResp:
+    def __init__(self, status, text, headers):
+        self.status_code, self.text, self.headers = status, text, headers
+
+
+class _FakeCffi:
+    """Як curl_cffi.requests.AsyncSession: async with, get(url, params=…)."""
+
+    def __init__(self, respond, **kwargs):
+        self.respond, self.kwargs, self.calls, self.closed = respond, kwargs, [], False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.closed = True
+
+    async def get(self, url, params=None, **kw):
+        self.calls.append((url, params))
+        return _CffiResp(*self.respond(url, params))
+
+
+@contextmanager
+def fake_cffi(respond):
+    """svb.AsyncSession -> _FakeCffi(respond); yield — список створених сесій."""
+    made = []
+
+    def factory(**kwargs):
+        made.append(_FakeCffi(respond, **kwargs))
+        return made[-1]
+
+    with patch.object(svb, "AsyncSession", factory):
+        yield made
 
 
 def row(i, code, addr="Дніпро -> Калинова 82", extra="Група 1.2 - Дніпро - ДТЕК"):
@@ -154,35 +190,53 @@ class ApplyTests(unittest.IsolatedAsyncioTestCase):
 
 class FetchTests(unittest.IsolatedAsyncioTestCase):
     async def test_http_errors_are_soft(self):
-        from aiohttp import web
-        from aiohttp.test_utils import TestServer
+        """Токен -> точки через сесію curl_cffi; 429 з Retry-After і мережеві збої — SourceError."""
+        from curl_cffi import CurlError
 
-        async def token(_):
-            return web.Response(text='"tok"')
+        def respond(url, params):
+            if url.endswith("/token"):
+                return 200, '"tok"', {}
+            if url.endswith("/lim"):
+                return 429, "", {"Retry-After": "90"}
+            if url.endswith("/down"):
+                raise CurlError("connection refused")
+            if (params or {}).get("t") != "tok":
+                return 403, "", {}
+            return 200, row(1, 1) + chr(10) + row(2, 2), {}
 
-        async def channels(req):
-            if req.query.get("t") != "tok":
-                return web.Response(status=403)
-            return web.Response(text=row(1, 1) + "\n" + row(2, 2))
-
-        async def limited(_):
-            return web.Response(status=429, headers={"Retry-After": "90"})
-
-        app = web.Application()
-        app.add_routes([web.get("/token", token), web.get("/ch", channels), web.get("/lim", limited)])
-        async with TestServer(app) as srv:
-            base = str(srv.make_url("/"))
-            with patch.object(svb, "SVITLOBOT_TOKEN_URL", base + "token"), patch.object(svb, "SVITLOBOT_CHANNELS_URL", base + "ch"):
+        with fake_cffi(respond) as made:
+            with patch.object(svb, "SVITLOBOT_TOKEN_URL", "https://x/token"), patch.object(svb, "SVITLOBOT_CHANNELS_URL", "https://x/ch"):
                 pts = await svb.fetch_points()
             self.assertEqual([p.status for p in pts], ["on", "off"])
-            with patch.object(svb, "SVITLOBOT_TOKEN_URL", base + "lim"), patch.object(svb, "SVITLOBOT_CHANNELS_URL", base + "ch"):
-                with self.assertRaises(svb.SourceError) as e:
-                    await svb.fetch_points()
-            self.assertEqual(e.exception.retry_after, 90)
-            with patch.object(svb, "SVITLOBOT_TOKEN_URL", "http://127.0.0.1:1/x"), patch.object(svb, "SVITLOBOT_CHANNELS_URL", base + "ch"):
-                with self.assertRaises(svb.SourceError):
-                    await svb.fetch_points()
+            self.assertEqual(made[-1].calls, [("https://x/token", None), ("https://x/ch", {"t": "tok"})])
+            for tok_url, retry in (("https://x/lim", 90), ("https://x/down", None)):
+                with patch.object(svb, "SVITLOBOT_TOKEN_URL", tok_url), patch.object(svb, "SVITLOBOT_CHANNELS_URL", "https://x/ch"):
+                    with self.assertRaises(svb.SourceError) as e:
+                        await svb.fetch_points()
+                self.assertEqual(e.exception.retry_after, retry)
 
+    async def test_cffi_session_proxy(self):
+        """impersonate=chrome, Origin/Referer сайту; SVITLOBOT_PROXY -> proxy=…, порожній — без проксі."""
+        with fake_cffi(lambda url, params: (200, '"tok"' if "token" in url else row(1, 1), {})) as made:
+            for proxy in ("", "http://u:p@proxy.example:1000"):
+                with patch.object(svb, "SVITLOBOT_PROXY", proxy), patch.object(svb, "SVITLOBOT_API_URL", ""):
+                    await svb.fetch_raw()
+                kw = made[-1].kwargs
+                self.assertEqual(kw["impersonate"], "chrome")
+                self.assertEqual(kw["headers"]["Origin"], "https://svitlobot.in.ua")
+                self.assertNotIn("User-Agent", kw["headers"])
+                self.assertEqual(kw.get("proxy"), proxy or None)
+            self.assertTrue(made[-1].closed)
+
+    async def test_cffi_session_ipv6(self):
+        from curl_cffi import CurlOpt
+
+        with patch.object(svb, "SVITLOBOT_FORCE_IPV6", True), patch.object(svb, "AsyncSession") as cls:
+            svb._cffi_session({})
+        self.assertEqual(cls.call_args.kwargs["curl_options"], {CurlOpt.IPRESOLVE: 2})
+        with patch.object(svb, "SVITLOBOT_FORCE_IPV6", False), patch.object(svb, "AsyncSession") as cls:
+            svb._cffi_session({})
+        self.assertNotIn("curl_options", cls.call_args.kwargs)
 
     async def test_custom_api_url_with_redirect(self):
         """SVITLOBOT_API_URL: один GET на релей, 302 -> кінцева адреса (як у Google Apps Script), той самий парсинг."""
@@ -277,7 +331,7 @@ class ConfigTests(unittest.TestCase):
         import config
 
         keys = ("SVITLOBOT_POLL_INTERVAL_SEC", "SVITLOBOT_POLL_INTERVAL", "SVITLOBOT_BACKOFF_SEC",
-                "SVITLOBOT_API_URL", "SVITLOBOT_FORCE_IPV6")
+                "SVITLOBOT_API_URL", "SVITLOBOT_FORCE_IPV6", "SVITLOBOT_PROXY")
         clean = {k: v for k, v in os.environ.items() if k not in keys}
         with patch.dict(os.environ, {**clean, **env}, clear=True), patch("dotenv.load_dotenv", lambda *a, **k: False):
             return importlib.reload(config)
@@ -295,13 +349,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c.SVITLOBOT_BACKOFF_SEC, 3600)
         self.assertEqual(c.SVITLOBOT_API_URL, "")
         self.assertFalse(c.SVITLOBOT_FORCE_IPV6)
+        self.assertEqual(c.SVITLOBOT_PROXY, "")
 
     def test_env_overrides(self):
         c = self._load(SVITLOBOT_POLL_INTERVAL_SEC="900", SVITLOBOT_BACKOFF_SEC="7200",
-                       SVITLOBOT_API_URL=" https://script.google.com/macros/s/X/exec ", SVITLOBOT_FORCE_IPV6="true")
+                       SVITLOBOT_API_URL=" https://script.google.com/macros/s/X/exec ", SVITLOBOT_FORCE_IPV6="true",
+                       SVITLOBOT_PROXY="  socks5://u:p@h:1080 ")
         self.assertEqual((c.SVITLOBOT_POLL_INTERVAL, c.SVITLOBOT_BACKOFF_SEC), (900, 7200))
         self.assertEqual(c.SVITLOBOT_API_URL, "https://script.google.com/macros/s/X/exec")
         self.assertTrue(c.SVITLOBOT_FORCE_IPV6)
+        self.assertEqual(c.SVITLOBOT_PROXY, "socks5://u:p@h:1080")
 
 
 class BackoffTests(unittest.IsolatedAsyncioTestCase):

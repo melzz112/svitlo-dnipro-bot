@@ -6,6 +6,9 @@
 
 Стан групи лежить у kv `svb:{provider}:{grp}` (JSON) — його ж показує екран «Зараз».
 Перший прохід після запуску бота лише запам'ятовує стани, без пушів.
+
+API Світлобота — через curl_cffi з відбитком Chrome (impersonate) і, якщо задано, SVITLOBOT_PROXY (HTTP / SOCKS5);
+релей SVITLOBOT_API_URL — звичайним aiohttp.
 """
 import asyncio
 import json
@@ -18,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 
 import aiohttp
+from curl_cffi import CurlError, CurlOpt
+from curl_cffi.requests import AsyncSession
 
 import groups as G
 
@@ -30,6 +35,7 @@ from config import (
     SVITLOBOT_OFF_THRESHOLD,
     SVITLOBOT_ON_THRESHOLD,
     SVITLOBOT_POLL_INTERVAL,
+    SVITLOBOT_PROXY,
     SVITLOBOT_REGION,
     SVITLOBOT_TOKEN_URL,
 )
@@ -274,22 +280,35 @@ def decide(
 
 
 # --- мережа ---
+def _check_status(status: int, retry_after: str = "") -> None:
+    if status == 429:
+        raise SourceError("429 Too Many Requests", float(retry_after) if retry_after.isdigit() else None, status=429)
+    if status in (401, 403):
+        raise SourceError(f"{status}: доступ заборонено (токен / Origin)", status=status)
+    if status == 404:
+        raise SourceError("404: адреса не знайдена", status=404)
+    if status >= 400:
+        raise SourceError(f"HTTP {status}", status=status)
+
+
 async def _get(session: aiohttp.ClientSession, url: str, **params) -> str:
     try:
         # allow_redirects: релей на Google Apps Script віддає 302 на script.googleusercontent.com
         async with session.get(url, params=params or None, allow_redirects=True) as r:
-            if r.status == 429:
-                ra = r.headers.get("Retry-After", "")
-                raise SourceError("429 Too Many Requests", float(ra) if ra.isdigit() else None, status=429)
-            if r.status in (401, 403):
-                raise SourceError(f"{r.status}: доступ заборонено (токен / Origin)", status=r.status)
-            if r.status == 404:
-                raise SourceError("404: адреса не знайдена", status=404)
-            if r.status >= 400:
-                raise SourceError(f"HTTP {r.status}", status=r.status)
+            _check_status(r.status, r.headers.get("Retry-After", ""))
             return await r.text()
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
         raise SourceError(f"мережа: {e!r}") from e
+
+
+async def _cffi_get(session: AsyncSession, url: str, **params) -> str:
+    """GET до API Світлобота через curl_cffi; помилки — так само SourceError, як у _get."""
+    try:
+        r = await session.get(url, params=params or None, allow_redirects=True)
+    except (CurlError, asyncio.TimeoutError) as e:
+        raise SourceError(f"мережа: {e!r}") from e
+    _check_status(r.status_code, (r.headers.get("Retry-After") or "") if r.headers else "")
+    return r.text
 
 
 def _origin(url: str) -> str:
@@ -320,6 +339,18 @@ def _session(headers: dict) -> aiohttp.ClientSession:
     return aiohttp.ClientSession(timeout=TIMEOUT, headers=headers, connector=_connector())
 
 
+def _cffi_session(headers: dict) -> AsyncSession:
+    """Сесія curl_cffi з відбитком Chrome. User-Agent дає сам impersonate (свій — розійшовся б з відбитком TLS).
+    SVITLOBOT_PROXY -> proxy=…; SVITLOBOT_FORCE_IPV6 -> лише IPv6."""
+    kw: dict = {"impersonate": "chrome", "headers": {k: v for k, v in headers.items() if k != "User-Agent"},
+                "timeout": TIMEOUT.total}
+    if SVITLOBOT_PROXY:
+        kw["proxy"] = SVITLOBOT_PROXY
+    if SVITLOBOT_FORCE_IPV6:
+        kw["curl_options"] = {CurlOpt.IPRESOLVE: 2}  # CURL_IPRESOLVE_V6
+    return AsyncSession(**kw)
+
+
 async def fetch_raw() -> str:
     """Токен -> сирий список точок усієї країни. Будь-яка біда — SourceError (цикл бота не падає).
     Заданий SVITLOBOT_API_URL — один GET на релей; він віддає той самий текст, що й getChannelsForMap."""
@@ -330,11 +361,11 @@ async def fetch_raw() -> str:
         raise SourceError("не задані SVITLOBOT_TOKEN_URL / SVITLOBOT_CHANNELS_URL")
     origin = _origin(SVITLOBOT_CHANNELS_URL)
     headers = {**HEADERS, "Origin": origin, "Referer": origin + "/"}
-    async with _session(headers) as s:
-        token = parse_token(await _get(s, SVITLOBOT_TOKEN_URL))
+    async with _cffi_session(headers) as s:
+        token = parse_token(await _cffi_get(s, SVITLOBOT_TOKEN_URL))
         if not token:
             raise SourceError("порожній токен")
-        return _check_raw(await _get(s, SVITLOBOT_CHANNELS_URL, t=token), "API")
+        return _check_raw(await _cffi_get(s, SVITLOBOT_CHANNELS_URL, t=token), "API")
 
 
 async def fetch_points() -> list[Point]:
