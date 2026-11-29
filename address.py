@@ -196,12 +196,28 @@ def norm_house(h: str) -> str:
     return s.replace(" ", "")
 
 
+def has_letter(h: str) -> bool:
+    return bool(re.search(r"[А-ЯІЇЄҐ]", norm_house(h)))
+
+
+def house_key(h: str) -> str:
+    """Вільний ключ: «89б» = «89/Б», «134 К1» = «134/К.1». Лише для номерів з літерою —
+    «89/1» і «891» різні будинки, їх не зливаємо."""
+    s = norm_house(h)
+    return re.sub(r"[/.\-]", "", s) if re.search(r"[А-ЯІЇЄҐ]", s) else s
+
+
 def find_house(houses: dict, house: str):
-    """houses: {номер_як_на_сайті: дані}. Шукаємо за нормалізованим номером."""
+    """houses: {номер_як_на_сайті: дані}. Спершу точний нормалізований номер, далі вільний ключ."""
     want = norm_house(house)
     for num, data in houses.items():
         if norm_house(num) == want:
             return num, data
+    key = house_key(house)
+    if has_letter(want):
+        for num, data in houses.items():
+            if house_key(num) == key:
+                return num, data
     return None
 
 

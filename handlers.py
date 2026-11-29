@@ -3,6 +3,7 @@ from datetime import datetime
 from html import escape
 
 import json
+import re
 import logging
 
 import httpx
@@ -20,7 +21,7 @@ import dtek_site
 import groups as G
 import keyboards as kb
 import stats
-from address import norm_house, parse_text_address, reverse_geocode, street_options
+from address import norm_house, parse_text_address, reverse_geocode, street_core, street_options, street_type
 from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
@@ -339,8 +340,9 @@ ADDR_TEXT = (
     "📍 <b>Твоя адреса</b>\n"
     "Я знайду твій будинок на сайті ДТЕК, сам визначу групу і стежитиму саме за ним: "
     "щойно там аварія чи екстрене — пуш, до котрої години, і коли світло повернеться.\n\n"
-    "Натисни <b>«📍 Надіслати геопозицію»</b> (з телефону, коли ти вдома) або напиши адресу, "
-    "напр. <i>Яворницького 3</i> чи <i>вул. Шевченка, 10А</i>.\n\n"
+    "✍️ Просто напиши свою адресу, напр. <i>Яворницького 3</i>. Можна лише вулицю — "
+    "я покажу всі будинки на ній кнопками, лишиться обрати свій.\n"
+    "Або натисни <b>«📍 Надіслати геопозицію»</b> (з телефону, коли ти вдома).\n\n"
     "🔒 Координати використовуються лише щоб знайти адресу (OpenStreetMap) і не зберігаються. "
     "Я зберігаю тільки вулицю й номер будинку — видалити можна в налаштуваннях."
 )
@@ -363,6 +365,7 @@ async def addr_delete(cb: CallbackQuery):
 
 @router.message(Addr.waiting, F.text == kb.CANCEL_BTN)
 @router.message(Addr.house, F.text == kb.CANCEL_BTN)
+@router.message(Addr.pick, F.text == kb.CANCEL_BTN)
 async def addr_cancel(m: Message, state: FSMContext):
     await state.clear()
     await m.answer("Скасовано.", reply_markup=ReplyKeyboardRemove())
@@ -384,9 +387,7 @@ async def addr_location(m: Message, state: FSMContext):
         await m.answer("Не бачу вулиці в цій точці. Напиши адресу текстом, напр. <i>Яворницького 3</i>.")
         return
     if not house:
-        await state.update_data(street=road)
-        await state.set_state(Addr.house)
-        await m.answer(f"Вулиця: <b>{escape(road)}</b>.\nНапиши номер будинку (напр. <i>14А</i>).")
+        await _street_only(m, state, road)
         return
     await _addr_resolve(m, state, road, house)
 
@@ -395,14 +396,76 @@ async def addr_location(m: Message, state: FSMContext):
 async def addr_text(m: Message, state: FSMContext):
     street, house = parse_text_address(m.text)
     if not street:
-        await m.answer("Напиши вулицю і номер будинку, напр. <i>Яворницького 3</i>.")
+        await m.answer("Напиши вулицю (можна з номером будинку), напр. <i>Яворницького</i> чи <i>Яворницького 3</i>.")
         return
     if not house:
-        await state.update_data(street=street)
-        await state.set_state(Addr.house)
-        await m.answer(f"Вулиця: <b>{escape(street)}</b>.\nНапиши номер будинку (напр. <i>14А</i>).")
+        await _street_only(m, state, street)
         return
     await _addr_resolve(m, state, street, house)
+
+
+def _house_sort(num: str):
+    d = re.match(r"\d+", num)
+    return (0, int(d.group()), num) if d else (1, 0, num)
+
+
+async def street_houses(street: str, near: str = "") -> list[str]:
+    """Будинки вулиці з довідника ДТЕК, за номером; near («134 К1») — спершу будинки з тим самим числом."""
+    nums = sorted({r["num"] for r in await db.cached_houses(street)}, key=_house_sort)
+    d = re.match(r"\d+", norm_house(near)) if near else None
+    if d:
+        same = [n for n in nums if re.match(r"\d+", n) and re.match(r"\d+", n).group() == d.group()]
+        nums = same + [n for n in nums if n not in same]
+    return nums
+
+
+async def _street_variants(street_q: str) -> list[str]:
+    """Назва від людини -> вулиці ДТЕК. Рівно одна з такою самою назвою — список з однієї (одразу будинки);
+    тезки різного типу (вул. / пров. Шевченка) чи неточна назва — кілька варіантів кнопками."""
+    known = [s for s in await db.street_names() if not s.lower().startswith("ріг ")]  # «ріг вул. А/вул. Б» — не вулиця
+    if not known:
+        return []
+    q = " ".join(street_q.lower().replace("’", "'").split())
+    literal = [s for s in known if q in s.lower().replace("’", "'")]  # «Набережна Перемоги» -> вул. Набережна Перемоги
+    if len(literal) == 1:
+        return literal
+    core, typ = street_core(street_q), street_type(street_q)
+    exact = [s for s in known if street_core(s) == core]
+    if typ and len(exact) > 1:
+        exact = [s for s in exact if street_type(s) == typ] or exact
+    if len(exact) == 1 and not literal:
+        return exact
+    best = await dtek_site.street_candidates(street_q)
+    return list(dict.fromkeys(literal + exact + best + street_options(street_q, known)))[:6]
+
+
+async def _offer_houses(m: Message, state: FSMContext, street: str, nums: list[str], head: str = ""):
+    await state.update_data(street=street, hnums=nums)
+    await state.set_state(Addr.house)
+    await m.answer(f"{head}🏠 <b>{escape(street)}</b> — обери свій будинок ({len(nums)}) або напиши номер:",
+                   reply_markup=kb.house_pick_kb(nums))
+
+
+async def _street_only(m: Message, state: FSMContext, street_q: str):
+    """Лише вулиця (текстом чи з геопозиції): одна — одразу будинки кнопками; кілька схожих — спершу вулиця."""
+    opts = await _street_variants(street_q)
+    if len(opts) == 1 and (nums := await street_houses(opts[0])):
+        await _offer_houses(m, state, opts[0], nums)
+        return
+    if len(opts) > 1:
+        await state.update_data(opts=opts, house="")
+        await state.set_state(Addr.pick)
+        await m.answer("Яку вулицю маєш на увазі?", reply_markup=kb.street_pick_kb(opts))
+        return
+    if not opts and await db.street_names():
+        await db.log_addr_fail(street_q, "", "street")
+        await m.answer(f"Не знайшов вулицю «{escape(street_q)}» у переліку ДТЕК. Перевір назву й напиши ще раз "
+                       "(напр. <i>просп. Яворницького</i>).")
+        return
+    # вулицю ще не опитували (будинків у довіднику немає) — питаємо номер, знайдемо на сайті
+    await state.update_data(street=opts[0] if opts else street_q)
+    await state.set_state(Addr.house)
+    await m.answer(f"Вулиця: <b>{escape(opts[0] if opts else street_q)}</b>.\nНапиши номер будинку (напр. <i>14А</i>).")
 
 
 @router.message(Addr.house, F.text)
@@ -464,13 +527,12 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     await db.set_user(uid, addr_q="")  # адресу знайшли — більше не чекаємо сайт
     if not res.house:
         await db.log_addr_fail(street_q, house, "house", res.street)
-        await m.answer(
-            f"Вулицю знайшов (<b>{escape(res.street)}</b>), але будинку <b>{escape(house)}</b> немає в даних ДТЕК.\n"
-            "Якщо номер правильний — схоже, твій будинок обслуговує <b>ЦЕК</b>. Обери постачальника й групу вручну "
-            "(вони є в рахунку за світло).", reply_markup=ReplyKeyboardRemove(),
-        )
-        u = await db.get_user(uid)
-        await m.answer(PICK_TEXT.format(prov="ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
+        if nums := await street_houses(res.street, near=house):  # номер не збігся — даємо обрати зі списку
+            await _offer_houses(m, state, res.street, nums,
+                                head=f"Будинку <b>{escape(norm_house(house))}</b> не знайшов у даних ДТЕК. "
+                                     "Ось усі будинки вулиці — схожі номери першими.\n\n")
+            return
+        await _not_in_dtek(m, uid, res.street, house)
         return
     h = res.house
     if h.cek:  # сайт ДТЕК позначив будинок як ЦЕК
@@ -530,16 +592,64 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     await m.answer(_menu_text(await db.get_user(uid)), reply_markup=kb.main_menu())
 
 
+async def _not_in_dtek(m: Message, uid: int, street: str, house: str):
+    """Будинку немає в даних ДТЕК — найімовірніше, його обслуговує ЦЕК: група вручну."""
+    what = f"будинку <b>{escape(house)}</b>" if house else "твого будинку"
+    await m.answer(
+        f"На вулиці <b>{escape(street)}</b> {what} немає в даних ДТЕК.\n"
+        "Схоже, твій будинок обслуговує <b>ЦЕК</b>. Обери постачальника й групу вручну "
+        "(вони є в рахунку за світло).", reply_markup=ReplyKeyboardRemove(),
+    )
+    u = await db.get_user(uid)
+    await m.answer(PICK_TEXT.format(prov="ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
+
+
 @router.callback_query(kb.StreetPick.filter())
 async def addr_pick(cb: CallbackQuery, callback_data: kb.StreetPick, state: FSMContext):
-    """Людина обрала вулицю з підказок -> шукаємо той самий будинок уже на ній."""
+    """Людина обрала вулицю з підказок -> той самий будинок уже на ній; без номера — будинки вулиці кнопками."""
+    await _ack(cb)
     data = await state.get_data()
     opts, house = data.get("opts") or [], data.get("house") or ""
-    if not (0 <= callback_data.i < len(opts)) or not house:
+    if not (0 <= callback_data.i < len(opts)):
         await cb.message.answer("Підказка застаріла — напиши адресу ще раз, напр. <i>Яворницького 3</i>.")
         await state.set_state(Addr.waiting)
         return
-    await _addr_resolve(cb.message, state, opts[callback_data.i], house, uid=cb.from_user.id)
+    street = opts[callback_data.i]
+    if house:
+        await _addr_resolve(cb.message, state, street, house, uid=cb.from_user.id)
+    elif nums := await street_houses(street):
+        await _offer_houses(cb.message, state, street, nums)
+    else:
+        await state.update_data(street=street)
+        await state.set_state(Addr.house)
+        await cb.message.answer(f"Вулиця: <b>{escape(street)}</b>.\nНапиши номер будинку (напр. <i>14А</i>).")
+
+
+@router.callback_query(kb.HousePick.filter())
+async def addr_house_pick(cb: CallbackQuery, callback_data: kb.HousePick, state: FSMContext):
+    await _ack(cb)
+    data = await state.get_data()
+    street, nums = data.get("street") or "", data.get("hnums") or []
+    if not street or not nums or callback_data.i >= len(nums):
+        await cb.message.answer("Підказка застаріла — напиши адресу ще раз, напр. <i>Яворницького 3</i>.")
+        await state.set_state(Addr.waiting)
+        return
+    if callback_data.i < 0:  # «мого будинку тут немає»
+        await state.clear()
+        await _not_in_dtek(cb.message, cb.from_user.id, street, "")
+        return
+    await _addr_resolve(cb.message, state, street, nums[callback_data.i], uid=cb.from_user.id)
+
+
+@router.callback_query(kb.HousePage.filter())
+async def addr_house_page(cb: CallbackQuery, callback_data: kb.HousePage, state: FSMContext):
+    await _ack(cb)
+    nums = (await state.get_data()).get("hnums") or []
+    if nums:
+        try:
+            await cb.message.edit_reply_markup(reply_markup=kb.house_pick_kb(nums, callback_data.p))
+        except TelegramBadRequest:  # та сама сторінка — «message is not modified»
+            pass
 
 
 @router.message(Addr.pick, F.text)

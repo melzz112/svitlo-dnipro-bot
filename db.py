@@ -1,4 +1,5 @@
 import json
+import re
 import time
 
 import aiosqlite
@@ -303,9 +304,15 @@ async def cached_houses(street: str) -> list[dict]:
 
 async def find_house(street: str, house: str) -> dict | None:
     """Будинок з довідника за нормалізованим номером — без жодного запиту до сайту."""
-    from address import norm_house
+    from address import has_letter, house_key, norm_house
 
-    rows = await _all(_HOUSE_SQL + " AND h.house_norm=?", (street, norm_house(house)))
+    want = norm_house(house)
+    rows = await _all(_HOUSE_SQL + " AND h.house_norm=?", (street, want))
+    if not rows and has_letter(want):
+        key = house_key(want)  # «89б» -> «89/Б», «134 К1» -> «134/К.1»
+        digits = re.match(r"\d*", want).group()
+        rows = [r for r in await _all(_HOUSE_SQL + " AND h.house_norm LIKE ?", (street, digits + "%"))
+                if house_key(r["house_norm"]) == key]
     return _cached(rows[0]) if rows else None
 
 

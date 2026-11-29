@@ -34,6 +34,41 @@ def street_pick_kb(options: list[str]):
     return b.as_markup()
 
 
+class HousePick(CallbackData, prefix="hs"):
+    i: int  # номер будинку в переліку зі стану FSM; -1 — «мого будинку немає»
+
+
+class HousePage(CallbackData, prefix="hpg"):
+    p: int
+
+
+HOUSES_PER_PAGE = 40
+NO_HOUSE_BTN = "🤷 Мого будинку тут немає"
+
+
+def house_pick_kb(nums: list[str], page: int = 0, per: int = HOUSES_PER_PAGE):
+    """Будинки вулиці кнопками по 5 у ряд, сторінками по per (у Telegram до 100 кнопок на повідомлення)."""
+    pages = max(1, -(-len(nums) // per))
+    page = min(max(page, 0), pages - 1)
+    chunk = range(page * per, min(len(nums), (page + 1) * per))
+    b = InlineKeyboardBuilder()
+    for i in chunk:
+        b.button(text=nums[i][:16], callback_data=HousePick(i=i))
+    nav = 0
+    if pages > 1:
+        if page > 0:
+            b.button(text="◀️", callback_data=HousePage(p=page - 1))
+            nav += 1
+        b.button(text=f"{page + 1}/{pages}", callback_data=HousePage(p=page))
+        nav += 1
+        if page < pages - 1:
+            b.button(text="▶️", callback_data=HousePage(p=page + 1))
+            nav += 1
+    b.button(text=NO_HOUSE_BTN, callback_data=HousePick(i=-1))
+    b.adjust(*([5] * -(-len(chunk) // 5)), *([nav] if nav else []), 1)
+    return b.as_markup()
+
+
 class Toggle(CallbackData, prefix="tgl"):
     what: str  # quiet | digest
 
@@ -77,7 +112,7 @@ def location_kb():
     """Звичайна (не inline) клавіатура: лише вона вміє попросити геопозицію."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=LOCATION_BTN, request_location=True)], [KeyboardButton(text=CANCEL_BTN)]],
-        resize_keyboard=True, one_time_keyboard=True, input_field_placeholder="або напиши: Яворницького 3",
+        resize_keyboard=True, one_time_keyboard=True, input_field_placeholder="напиши вулицю або адресу: Яворницького 3",
     )
 
 

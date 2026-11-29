@@ -234,6 +234,24 @@ class FetchTests(unittest.IsolatedAsyncioTestCase):
                         await svb.fetch_raw()
                 self.assertEqual(e.exception.status, status_)
 
+    async def test_relay_html_error_is_source_error(self):
+        """Google Apps Script віддає 200 зі сторінкою помилки (усередині — 403 від Світлобота) — не «0 точок», а збій."""
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        async def gas_error(_):
+            return web.Response(text="<!DOCTYPE html><title>Error</title>Exception: request failed, returned code 403",
+                                content_type="text/html")
+
+        app = web.Application()
+        app.add_routes([web.get("/exec", gas_error)])
+        async with TestServer(app) as srv:
+            with patch.object(svb, "SVITLOBOT_API_URL", str(srv.make_url("/exec"))):
+                with self.assertRaises(svb.SourceError) as e:
+                    await svb.fetch_points()
+        self.assertEqual(e.exception.status, 403)
+        self.assertIn("HTML", str(e.exception))
+
     async def test_force_ipv6_connector(self):
         import socket
 

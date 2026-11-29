@@ -298,6 +298,19 @@ def _origin(url: str) -> str:
     return m.group(1) + m.group(2) if m else ""
 
 
+def _check_raw(raw: str, src: str) -> str:
+    """Список точок — рядки з SEP. HTML замість даних (сторінка помилки Google Apps Script, Cloudflare) — SourceError:
+    інакше бот «успішно» розбирав 0 точок, а датчики тихо зникали з «Зараз». 403 / 429 всередині — як HTTP 403 / 429."""
+    if SEP in raw:
+        return raw
+    if not raw.strip():
+        raise SourceError(f"{src}: порожня відповідь")
+    code = re.search(r"\b(403|429)\b", raw)
+    raise SourceError(f"{src}: замість точок {'HTML' if '<' in raw[:200] else 'не той формат'}"
+                      + (f" (джерело відповіло {code.group(1)})" if code else ""),
+                      status=int(code.group(1)) if code else None)
+
+
 def _connector() -> aiohttp.TCPConnector | None:
     """SVITLOBOT_FORCE_IPV6=true -> з'єднання лише по IPv6 (коли IPv4 сервера заблокований джерелом)."""
     return aiohttp.TCPConnector(family=socket.AF_INET6) if SVITLOBOT_FORCE_IPV6 else None
@@ -312,10 +325,7 @@ async def fetch_raw() -> str:
     Заданий SVITLOBOT_API_URL — один GET на релей; він віддає той самий текст, що й getChannelsForMap."""
     if SVITLOBOT_API_URL:
         async with _session(HEADERS) as s:
-            raw = await _get(s, SVITLOBOT_API_URL)
-        if not raw.strip():
-            raise SourceError("релей віддав порожню відповідь")
-        return raw
+            return _check_raw(await _get(s, SVITLOBOT_API_URL), "релей")
     if not SVITLOBOT_TOKEN_URL or not SVITLOBOT_CHANNELS_URL:
         raise SourceError("не задані SVITLOBOT_TOKEN_URL / SVITLOBOT_CHANNELS_URL")
     origin = _origin(SVITLOBOT_CHANNELS_URL)
@@ -324,7 +334,7 @@ async def fetch_raw() -> str:
         token = parse_token(await _get(s, SVITLOBOT_TOKEN_URL))
         if not token:
             raise SourceError("порожній токен")
-        return await _get(s, SVITLOBOT_CHANNELS_URL, t=token)
+        return _check_raw(await _get(s, SVITLOBOT_CHANNELS_URL, t=token), "API")
 
 
 async def fetch_points() -> list[Point]:
