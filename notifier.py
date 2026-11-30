@@ -358,7 +358,7 @@ async def crowd_check(bot: Bot):
 
 
 EMERGENCY_OFF_SEC = 10 * 60  # «скасували» підтверджуємо 10 хв — разовий збій джерела не смикає людей
-NOTICE_SOURCE = {"dtek": "сайт ДТЕК", "oua": "сайт ДТЕК (через outage-data-ua)", "yasno": "YASNO"}
+NOTICE_SOURCE = {"dtek": "сайт ДТЕК", "oua": "сайт ДТЕК", "yasno": "YASNO"}
 
 
 async def emergency_check(bot: Bot):

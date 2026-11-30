@@ -421,7 +421,7 @@ OTHERS_ON = re.compile(
 # «дали … и через 10 мин офф» — останній стан важливіший
 SEQ = re.compile(r"(?<!\w)(?:и|і|й|потом|потім|через|опять|снова|знову|а потом|а потім|уже|вже)(?!\w)")
 # «не знаю как у 3.2, но у 5.1 выключили», «5.1 нет света, зато 5.2 …» — групу з такої частини не беремо
-CONTRAST_SPLIT = re.compile(r"[,;.!]*\s+(?:но|але|а|зато|проте|однак|тоді як|в отличие от)\s+|[;!]+|\.\s")
+CONTRAST_SPLIT = re.compile(r"(?:\s*[,;.!]+\s*|\s+)(?:но|але|а|зато|проте|однак|тоді як|в отличие от)\s+|[;!]+|\.\s")  # і «14.1 ,а …»
 UNKNOWN = re.compile(r"не знаю|не в курсе|не в курсі|хз|без понятия|хто зна|кто знает")
 ELSEWHERE = re.compile(r"элитн|еліт|других|інших|чужих|у них|им(?!\w)|їм(?!\w)")
 SIGN_OFF = re.compile(r"(?:^|\s)[-−–]\s*(?:свет|світло|св)(?!\w)|^\s*[-−–]{1,3}\s*$")
@@ -501,15 +501,19 @@ def _groups_for(t: str, groups: list[str], event: str) -> list[str]:
     clauses = CONTRAST_SPLIT.split(t)
     if len(clauses) < 2:
         return groups
-    keep = set()
+    keep, fallback = set(), set()
     for i, c in enumerate(clauses):
         cg = _user_groups(c)
         if not cg:
             continue
         ev = _clause_event(c)
-        if ev == event or (ev is None and i == 0 and not UNKNOWN.search(c) and not ELSEWHERE.search(c)):
+        if ev == event:
             keep.update(cg)
-    return sorted(keep)
+        elif ev is None and i == 0 and not UNKNOWN.search(c) and not ELSEWHERE.search(c):
+            fallback.update(cg)
+    # «Написали за 14.1, а виключили 15.1» — стан названо лише для 15.1; першу частину без стану
+    # беремо, тільки якщо явного стану немає в жодній частині
+    return sorted(keep or fallback)
 
 
 def _user_groups(t: str) -> list[str]:
@@ -540,12 +544,14 @@ def _parse_one(raw: str) -> dict | None:
     if BARE_SIGN.match(rest) and not groups:
         return None  # «+» без групи — реакція; розбирається лише як відповідь (parse_user з reply_raw)
     t_on = DALI_OTHER.sub(" ", t)
-    off = _has(t, OFF_PHRASES) or bool(SIGN_OFF.search(rest))
+    # «дали и не отключили» — заперечене «відключили» не рахуємо як «нема» (довжину тексту зберігаємо для _last_state)
+    t_off = NEGATED_OFF.sub(lambda x: " " * len(x.group()), t)
+    off = _has(t_off, OFF_PHRASES) or bool(SIGN_OFF.search(rest))
     on = _has(t_on, ON_PHRASES) or bool(SIGN_ON.search(rest))
     if on and NEGATED_ON.search(t):  # «не дали», «ще не включили» -> це «нема»
         on, off = False, True
     if on and off:
-        state = _last_state(t, t_on)
+        state = _last_state(t_off, t_on)
         if not state:
             return None
         on, off = state == "on", state == "off"

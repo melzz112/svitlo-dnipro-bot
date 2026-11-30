@@ -21,7 +21,8 @@ import dtek_site
 import groups as G
 import keyboards as kb
 import stats
-from address import norm_house, parse_text_address, reverse_geocode, street_core, street_options, street_type
+from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
+                     street_options, street_type)
 from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
@@ -266,19 +267,28 @@ async def chats(cb: CallbackQuery):
     c = (await db.chat_stats(provider=p)).get(g)
     if c:
         head += f"За 30 хв пишуть (людей): 💡 «є» — {c.get('on', 0)}, 🕯 «нема» — {c.get('off', 0)}\n\n"
-    msgs = await db.recent_chat_msgs(g, p)
+    # «+» / «++» у відповідь на чуже — у підрахунку людей є, а в стрічці без контексту лише заважають
+    msgs = [r for r in await db.recent_chat_msgs(g, p) if re.search(r"\w", clean_chat_text(r["text"]))]
     if not msgs:
         text = head + f"За останні 2 год про групу {g} ніхто не писав."
     else:
         lines = []
         for r in msgs:
-            place = " · ".join(x for x in (r["district"] or "", f"вул. {r['street']}" if r.get("street") else "") if x)
+            place = " · ".join(x for x in (r["district"] or "", _street_label(r.get("street") or "")) if x)
             lines.append(
                 f"{ICON.get(r['event'], '❔')} {_ago(r['ts'])}{f' · <b>{escape(place)}</b>' if place else ''}\n"
                 f"<i>{escape(clean_chat_text(r['text'])[:120])}</i>"
             )
         text = head + "\n".join(lines)
     await edit(cb, text[:4000], kb.simple_kb("chats"))
+
+
+def _street_label(street: str) -> str:
+    """«Шевченка» -> «вул. Шевченка»; назва з довідника ДТЕК уже з типом («вул. Солончакова») — як є."""
+    if not street:
+        return ""
+    typed = street_type(street) or re.match(r"^[а-яіїєґ]+[./-]", street)  # «с-т Тополь», «ж/м Тополя-1»
+    return street if typed else f"вул. {street}"
 
 
 @router.callback_query(kb.Nav.filter(F.to == "report"))
@@ -392,8 +402,23 @@ async def addr_location(m: Message, state: FSMContext):
     await _addr_resolve(m, state, road, house)
 
 
+OTHER_TOWN_TEXT = (
+    "🏘 Схоже, це <b>{town}</b>, а не м. Дніпро. Будинки за адресою я поки знаходжу лише в Дніпрі — "
+    "у довіднику ДТЕК тільки вулиці міста.\n\n"
+    "Свою групу можна дізнатись на сайті ДТЕК (dtek-dnem.com.ua → «Відключення») або в рахунку за світло, "
+    "а тут обрати її вручну — графік і пуші працюватимуть 👇"
+)
+
+
 @router.message(Addr.waiting, F.text)
 async def addr_text(m: Message, state: FSMContext):
+    if town := other_town(m.text):
+        await db.log_addr_fail(m.text, "", "town", town)
+        await state.clear()
+        await m.answer(OTHER_TOWN_TEXT.format(town=escape(town)), reply_markup=ReplyKeyboardRemove())
+        u = await db.get_user(m.from_user.id)
+        await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
+        return
     street, house = parse_text_address(m.text)
     if not street:
         await m.answer("Напиши вулицю (можна з номером будинку), напр. <i>Яворницького</i> чи <i>Яворницького 3</i>.")
@@ -409,9 +434,15 @@ def _house_sort(num: str):
     return (0, int(d.group()), num) if d else (1, 0, num)
 
 
+# Записи довідника, що не є житловими будинками: «112Д/прим.151», «/опора 352», «/з.д.0023», «23/Б кв. 18»,
+# «100/п.274,274а», «б/н» — у кнопках лише заважають (написати такий номер текстом усе одно можна)
+_NOT_HOME = re.compile(r"(?i)прим|опор|з\.д|кв\.|/п\.|^\D")
+
+
 async def street_houses(street: str, near: str = "") -> list[str]:
     """Будинки вулиці з довідника ДТЕК, за номером; near («134 К1») — спершу будинки з тим самим числом."""
-    nums = sorted({r["num"] for r in await db.cached_houses(street)}, key=_house_sort)
+    nums = sorted({n for r in await db.cached_houses(street) if (n := r["num"]) and not _NOT_HOME.search(n)},
+                  key=_house_sort)
     d = re.match(r"\d+", norm_house(near)) if near else None
     if d:
         same = [n for n in nums if re.match(r"\d+", n) and re.match(r"\d+", n).group() == d.group()]
@@ -442,8 +473,11 @@ async def _street_variants(street_q: str) -> list[str]:
 async def _offer_houses(m: Message, state: FSMContext, street: str, nums: list[str], head: str = ""):
     await state.update_data(street=street, hnums=nums)
     await state.set_state(Addr.house)
-    await m.answer(f"{head}🏠 <b>{escape(street)}</b> — обери свій будинок ({len(nums)}) або напиши номер:",
-                   reply_markup=kb.house_pick_kb(nums))
+    more = (f"\nПоказав перші {kb.HOUSE_KB_MAX} — якщо свого немає, просто напиши номер."
+            if len(nums) > kb.HOUSE_KB_MAX else "")
+    await m.answer(f"{head}🏠 <b>{escape(street)}</b> — обери свій будинок ({len(nums)}) на клавіатурі внизу "
+                   f"👇 або напиши номер.{more}\n\nНемає твого номера — тисни «{kb.NO_HOUSE_BTN}».",
+                   reply_markup=kb.house_reply_kb(nums))
 
 
 async def _street_only(m: Message, state: FSMContext, street_q: str):
@@ -470,11 +504,23 @@ async def _street_only(m: Message, state: FSMContext, street_q: str):
 
 @router.message(Addr.house, F.text)
 async def addr_house(m: Message, state: FSMContext):
+    data = await state.get_data()
+    if m.text == kb.NO_HOUSE_BTN:
+        await state.clear()
+        await _not_in_dtek(m, m.from_user.id, data.get("street", ""), "")
+        return
+    if m.text in (data.get("hnums") or []):  # кнопка з клавіатури — номер точно як у довіднику
+        await _addr_resolve(m, state, data.get("street", ""), m.text)
+        return
     house = norm_house(m.text)
-    if not house or not house[0].isdigit():
+    if not house:
         await m.answer("Номер будинку — це цифри (і літера, якщо є), напр. <i>14А</i> чи <i>5/2</i>.")
         return
-    await _addr_resolve(m, state, (await state.get_data()).get("street", ""), house)
+    if not house[0].isdigit():  # замість номера написали іншу вулицю чи всю адресу — шукаємо її
+        await state.set_state(Addr.waiting)
+        await addr_text(m, state)
+        return
+    await _addr_resolve(m, state, data.get("street", ""), house)
 
 
 GRP_NONE_LINE = "🏢 ДТЕК · у цього будинку на сайті ДТЕК черги немає — стежу за самим будинком"
@@ -520,8 +566,15 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     if not res.street:
         await m.answer(f"Не знайшов вулицю «{escape(street_q)}» у переліку ДТЕК. Перевір назву й напиши ще раз "
                        "(напр. <i>просп. Яворницького 3</i>). Якщо ти абонент ЦЕК — натисни «❌ Скасувати» "
-                       "і обери групу вручну.")
+                       "і обери групу вручну.", reply_markup=kb.location_kb())
         await state.set_state(Addr.waiting)
+        return
+    if not res.house and (alt := await _massif_alt(street_q, house, res.street)):
+        # «Тополь 1» — найчастіше ж/м Тополя-1 без номера будинку, а не будинок 1 на с-т Тополь
+        await state.update_data(opts=[alt, res.street], house="")
+        await state.set_state(Addr.pick)
+        await m.answer(f"Ти про <b>{escape(alt)}</b> чи про <b>{escape(res.street)}</b>? Обери — покажу будинки:",
+                       reply_markup=kb.street_pick_kb([alt, res.street]))
         return
     await state.clear()
     await db.set_user(uid, addr_q="")  # адресу знайшли — більше не чекаємо сайт
@@ -590,6 +643,16 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
         reply_markup=ReplyKeyboardRemove(),
     )
     await m.answer(_menu_text(await db.get_user(uid)), reply_markup=kb.main_menu())
+
+
+async def _massif_alt(street_q: str, house: str, found_street: str) -> str | None:
+    """«Тополь» + «1» -> «ж/м Тополя-1», якщо такий масив є в довіднику (людина не дописала номер будинку)."""
+    if not re.fullmatch(r"\d{1,2}", norm_house(house)):
+        return None
+    for s in street_matches(f"{street_q}-{norm_house(house)}", await db.street_names(), limit=4):
+        if s != found_street and street_type(s) == "ж/м" and s.endswith(f"-{norm_house(house)}"):
+            return s
+    return None
 
 
 async def _not_in_dtek(m: Message, uid: int, street: str, house: str):

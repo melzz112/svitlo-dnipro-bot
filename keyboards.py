@@ -6,7 +6,7 @@ import groups as G
 
 
 class Nav(CallbackData, prefix="nav"):
-    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del
+    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del | support
     arg: str = ""
 
 
@@ -69,6 +69,30 @@ def house_pick_kb(nums: list[str], page: int = 0, per: int = HOUSES_PER_PAGE):
     return b.as_markup()
 
 
+HOUSE_KB_MAX = 150  # більше кнопок Telegram може не показати; решту людина напише номером
+HOUSE_ROW_WIDTH = 25  # «ширина» ряду в символах: 5 коротких номерів або 2 довгих («108/к.10»)
+
+
+def house_reply_kb(nums: list[str]) -> ReplyKeyboardMarkup:
+    """Будинки — звичайною клавіатурою під полем вводу: номер видно повністю (ряд ширшає під довгі номери),
+    список гортається, натискання надсилає номер як текст. Унизу — «мого будинку немає» і «скасувати»."""
+    rows: list[list[KeyboardButton]] = []
+    row: list[KeyboardButton] = []
+    width = 0
+    for n in nums[:HOUSE_KB_MAX]:
+        w = max(len(n), 3) + 2
+        if row and (len(row) >= 5 or width + w > HOUSE_ROW_WIDTH):
+            rows.append(row)
+            row, width = [], 0
+        row.append(KeyboardButton(text=n))
+        width += w
+    if row:
+        rows.append(row)
+    rows += [[KeyboardButton(text=NO_HOUSE_BTN)], [KeyboardButton(text=CANCEL_BTN)]]
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, one_time_keyboard=False,
+                               input_field_placeholder="обери будинок або напиши номер: 14А")
+
+
 class Toggle(CallbackData, prefix="tgl"):
     what: str  # quiet | digest
 
@@ -88,7 +112,8 @@ def main_menu():
     b.button(text="💬 Що пишуть у чатах", callback_data=Nav(to="chats"))
     b.button(text="🙋 У мене є / нема світла", callback_data=Nav(to="report"))
     b.button(text="⚙️ Налаштування", callback_data=Nav(to="settings"))
-    b.adjust(2, 1, 1, 1)
+    b.button(text="🆘 Підтримка", callback_data=Nav(to="support"))
+    b.adjust(2, 1, 1, 2)
     return b.as_markup()
 
 

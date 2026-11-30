@@ -46,7 +46,7 @@ class DaySchedule:
     def label(self) -> str | None:
         if self.source == "demo" or not self.groups:
             return None
-        name = {"dtek": "сайт ДТЕК", "yasno": "сайт YASNO", "oua": "відкриті дані outage-data-ua", "channel": "Telegram-канали"}[self.source]
+        name = {"dtek": "сайт ДТЕК", "yasno": "сайт YASNO", "oua": "сайт ДТЕК", "channel": "Telegram-канали"}[self.source]
         if self.updated:
             return f"🕒 Оновлено {escape(self.updated)} · {name}"
         return f"ℹ️ Джерело: {name}"

@@ -64,6 +64,34 @@ class StreetMatchTests(unittest.TestCase):
         for text, exp in cases.items():
             self.assertEqual(address.parse_text_address(text), exp, text)
 
+    def test_text_address_from_failed_logs(self):
+        """Реальні адреси, на яких бот спотикався (журнал addr_fail, 28–30.11.2026)."""
+        cases = {
+            "вулиця Набережна Перемоги 134 К1": ("вулиця Набережна Перемоги", "134 К1"),
+            "Набережна Перемоги 134 корп. 1": ("Набережна Перемоги", "134 корп. 1"),
+            "Дмитранка42а": ("Дмитранка", "42а"),
+            "Чаплі вулиця єлова будинок 3": ("вулиця єлова", "3"),
+            "Вул,залізнична 69апідгородне": ("Вул. залізнична", "69а"),
+            "При.Миру": ("При. Миру", None),
+            "Шевченка 10 а": ("Шевченка", "10 а"),
+            "Н-31 72-А": ("Н-31", "72-А"),
+            "Дмитра Яворницького просп. 50": ("Дмитра Яворницького просп.", "50"),
+        }
+        for text, exp in cases.items():
+            self.assertEqual(address.parse_text_address(text), exp, text)
+        self.assertEqual(address.norm_house("134 корп. 1"), "134К1")
+        self.assertEqual(address.norm_house("будинок 7"), "7")
+        self.assertEqual(address.match_street("при мыру", ["вул. Миру", "просп. Миру"]), "просп. Миру")
+
+    def test_other_town(self):
+        for text, exp in {
+            "Підгороднє вул,залізнична 69А": "Підгороднє", "Вул,залізнична 69апідгородне": "Підгороднє",
+            "Дніпропетровська обл, Самарівський район, с. Жданівка, вул. Миру 32": "Жданівка",
+            "Жданівка вул Миру 32": "Жданівка", "с. Партизанське, вул. Садова 3": "Партизанське",
+            "вул. Підгороднянська 5": None, "вул. Січових Стрільців 89б": None, "Самарська 4": None,
+        }.items():
+            self.assertEqual(address.other_town(text), exp, text)
+
     def test_guess_names_without_street_list(self):
         self.assertEqual(address.guess_dtek_names("Соколина вулиця"), ["вул. Соколина"])
         self.assertEqual(address.guess_dtek_names("Яворницького")[0], "вул. Яворницького")
@@ -417,16 +445,78 @@ class DialogTests(DbCase):
         await handlers.addr_text(m, self.state)
         text, markup = m.answers[-1]
         self.assertIn("обери свій будинок (4)", text)
-        labels = [b.text for row in markup.inline_keyboard for b in row]
+        labels = [b.text for row in markup.keyboard for b in row]  # клавіатура під полем вводу
         self.assertEqual(labels[:4], ["12", "89", "89/Б", "100"])  # за числом, не за алфавітом
         self.assertIn(keyboards.NO_HOUSE_BTN, labels)
         self.assertEqual(await self.state.get_state(), handlers.Addr.house.state)
+        m2 = FakeMsg("89/Б")  # натискання кнопки = текст номера
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            await handlers.addr_house(m2, self.state)
+        u = await db.get_user(1)
+        self.assertEqual((u["street"], u["house"], u["grp"]), ("вул. Січових Стрільців", "89/Б", "15.1"))
+        self.assertTrue(any("Знайшов" in t for t, _ in m2.answers))
+
+    async def test_old_inline_house_button_still_works(self):
+        """Повідомлення з inline-кнопками будинків, надіслані до оновлення, — кнопки працюють і далі."""
+        await self._street_dir()
+        await self.state.set_state(handlers.Addr.waiting)
+        await handlers.addr_text(FakeMsg("Січових Стрільців"), self.state)
         cb, data = self.cb(2)
         with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
             await handlers.addr_house_pick(cb, data, self.state)
+        self.assertEqual((await db.get_user(1))["house"], "89/Б")
+
+    async def test_house_keyboard_hides_premises(self):
+        await db.upsert_streets(["вул. Набережна Перемоги"])
+        await db.save_houses("вул. Набережна Перемоги", [
+            ("134", ["4.1"], ""), ("134/к.1", ["4.1"], ""), ("112Д/прим.151", ["4.1"], ""), ("/опора 352", [], ""),
+            ("б/н", [], ""), ("23/Б кв. 18", [], "")])
+        self.assertEqual(await handlers.street_houses("вул. Набережна Перемоги"), ["134", "134/к.1"])
+
+    async def test_typing_new_address_in_house_step(self):
+        """На кроці «обери будинок» людина пише іншу адресу цілком — шукаємо її, а не лаємо за «не номер»."""
+        await self._street_dir()
+        await self.state.set_state(handlers.Addr.waiting)
+        await handlers.addr_text(FakeMsg("Січових Стрільців"), self.state)
+        m = FakeMsg("вул. Шевченка 5")
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            await handlers.addr_house(m, self.state)
         u = await db.get_user(1)
-        self.assertEqual((u["street"], u["house"], u["grp"]), ("вул. Січових Стрільців", "89/Б", "15.1"))
-        self.assertTrue(any("Знайшов" in t for t, _ in cb.message.answers))
+        self.assertEqual((u["street"], u["house"], u["grp"]), ("вул. Шевченка", "5", "1.1"))
+
+    async def test_korpus_number_found(self):
+        """«134 К1» з логів: раніше номер обрізався до «134»."""
+        await db.upsert_streets(["вул. Набережна Перемоги"])
+        await db.save_houses("вул. Набережна Перемоги", [("134", ["4.1"], ""), ("134/к.1", ["4.2"], "")])
+        await self.state.set_state(handlers.Addr.waiting)
+        m = FakeMsg("вулиця Набережна Перемоги 134 К1")
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            await handlers.addr_text(m, self.state)
+        u = await db.get_user(1)
+        self.assertEqual((u["house"], u["grp"]), ("134/к.1", "4.2"))
+
+    async def test_other_town_by_text(self):
+        await db.upsert_streets(["вул. Залізнична"])
+        await db.save_houses("вул. Залізнична", [("69", ["14.1"], "")])
+        await self.state.set_state(handlers.Addr.waiting)
+        m = FakeMsg("Підгороднє вул,залізнична 69А")
+        await handlers.addr_text(m, self.state)
+        self.assertIn("Підгороднє", m.answers[0][0])
+        self.assertIsNone(await self.state.get_state())
+        self.assertEqual((await db.get_user(1))["street"], "")
+
+    async def test_massif_number_offered(self):
+        """«Тополь 1»: будинку 1 на с-т Тополь немає, зате є ж/м Тополя-1 — питаємо, що мали на увазі."""
+        await db.upsert_streets(["с-т Тополь", "ж/м Тополя-1"])
+        await db.save_houses("с-т Тополь", [("103", [], "")])
+        await db.save_houses("ж/м Тополя-1", [("5", ["2.1"], "")])
+        await self.state.set_state(handlers.Addr.waiting)
+        m = FakeMsg("Тополь 1")
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            await handlers.addr_text(m, self.state)
+        self.assertEqual(await self.state.get_state(), handlers.Addr.pick.state)
+        names = [b.text for row in m.answers[-1][1].inline_keyboard for b in row]
+        self.assertEqual(names, ["ж/м Тополя-1", "с-т Тополь"])
 
     async def test_wrong_number_offers_street_houses_near_first(self):
         await self._street_dir()
@@ -436,11 +526,11 @@ class DialogTests(DbCase):
             await handlers.addr_text(m, self.state)
         text, markup = m.answers[-1]
         self.assertIn("не знайшов", text)
-        self.assertEqual([b.text for b in markup.inline_keyboard[0]][:2], ["89", "89/Б"])  # те саме число — першими
+        self.assertEqual([b.text for b in markup.keyboard[0]][:2], ["89", "89/Б"])  # те саме число — першими
         self.assertEqual((await db.get_user(1))["street"], "")
-        cb, data = self.cb(-1)  # «мого будинку тут немає» -> ЦЕК вручну
-        await handlers.addr_house_pick(cb, data, self.state)
-        self.assertTrue(any("ЦЕК" in t for t, _ in cb.message.answers))
+        m2 = FakeMsg(keyboards.NO_HOUSE_BTN)  # «мого будинку тут немає» -> ЦЕК вручну
+        await handlers.addr_house(m2, self.state)
+        self.assertTrue(any("ЦЕК" in t for t, _ in m2.answers))
         self.assertIsNone(await self.state.get_state())
 
     async def test_street_twins_ask_which_then_houses(self):
@@ -454,7 +544,16 @@ class DialogTests(DbCase):
         cb = type("CB", (), {"message": FakeMsg(), "from_user": FakeMsg().from_user, "answer": AsyncMock()})()
         await handlers.addr_pick(cb, keyboards.StreetPick(i=names.index("пров. Шевченка")), self.state)
         self.assertIn("пров. Шевченка", cb.message.answers[-1][0])
-        self.assertEqual(cb.message.answers[-1][1].inline_keyboard[0][0].text, "7")
+        self.assertEqual(cb.message.answers[-1][1].keyboard[0][0].text, "7")
+
+    def test_house_reply_kb_fits_long_numbers(self):
+        """Довгі номери — менше в ряд, щоб текст влазив; короткі — по 5."""
+        mk = keyboards.house_reply_kb(["1", "2", "3", "4", "5", "6", "108/к.10", "108/к.11", "112Д/к.3"])
+        rows = [[b.text for b in r] for r in mk.keyboard]
+        self.assertEqual(rows[0], ["1", "2", "3", "4", "5"])
+        self.assertTrue(all(sum(max(len(t), 3) + 2 for t in r) <= keyboards.HOUSE_ROW_WIDTH for r in rows[:-2]))
+        self.assertTrue(any("108/к.10" in r and "108/к.11" in r for r in rows))
+        self.assertEqual(rows[-2:], [[keyboards.NO_HOUSE_BTN], [keyboards.CANCEL_BTN]])
 
     def test_house_kb_pages(self):
         nums = [str(i) for i in range(1, 101)]

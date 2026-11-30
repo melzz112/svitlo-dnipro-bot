@@ -7,6 +7,7 @@ from aiogram.types import BotCommand
 
 import db
 import notifier
+import support
 from config import BOT_TOKEN
 from handlers import router
 
@@ -30,8 +31,10 @@ async def main():
                     logging.getLogger(__name__).exception("touch_user failed")
         return await handler(event, data)
 
+    dp.include_router(support.router)  # першим: реплай адміна на звернення не має потрапити в інші обробники
     dp.include_router(router)
-    await bot.set_my_commands([BotCommand(command="menu", description="Головне меню")])
+    await bot.set_my_commands([BotCommand(command="menu", description="Головне меню"),
+                               BotCommand(command="support", description="Написати в підтримку")])
     asyncio.create_task(notifier.loop(bot))
     await dp.start_polling(bot)
 
