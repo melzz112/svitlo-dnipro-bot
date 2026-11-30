@@ -208,6 +208,7 @@ async def report() -> str:
                     f"не Дніпро ({f.get('picked') or '?'})" if f["why"] == "town" else
                     f"будинку немає на {f.get('picked') or '?'}")
             lines.append(f"• {datetime.fromtimestamp(f['ts'], TZ):%d.%m %H:%M} «{f['q']} {f['house']}» — {what}")
+    lines += ["", await sweep_line()]
     st = await state()
     lines.append("")
     if st and st.get("running"):
@@ -226,6 +227,21 @@ async def report() -> str:
     else:
         lines.append("Оновлення ще не запускали.")
     return "\n".join(lines)
+
+
+async def sweep_line() -> str:
+    """«🔁 Обхід міста: коло 3 · 812/2284 вулиць · минуле коло за 1 год 55 хв»."""
+    sw = json.loads(await db.kv_get("sweep") or "{}")
+    if not sw:
+        return "🔁 Обхід міста ще не стартував."
+    rows = await db._all(
+        "SELECT (SELECT COUNT(*) FROM dtek_streets s WHERE EXISTS (SELECT 1 FROM dtek_houses h WHERE h.street_id=s.id "
+        "AND h.operator='dtek')) total, (SELECT COUNT(*) FROM dtek_streets s WHERE s.id<=? AND EXISTS "
+        "(SELECT 1 FROM dtek_houses h WHERE h.street_id=s.id AND h.operator='dtek')) done", (sw.get("cursor", 0),))
+    line = f"🔁 Обхід міста: коло {sw.get('round', 0) + 1} · {rows[0]['done']}/{rows[0]['total']} вулиць"
+    if sw.get("last_round_sec"):
+        line += f" · минуле коло за {_hm(sw['last_round_sec'])}"
+    return line
 
 
 async def run(bot):

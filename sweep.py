@@ -72,9 +72,9 @@ async def step() -> bool:
     if not street:
         return False
     try:
-        async with dtek_site.SITE_LOCK:
-            async with dtek_site._Session() as s:
-                await s.houses(street)  # пише довідник і стан будинків (site_houses)
+        async with dtek_site._Session() as s, dtek_site.SITE_LOCK:
+            await s.houses(street)  # пише довідник і стан будинків (site_houses)
+        log.debug("обхід: %s", street)
     except dtek_http.DtekError as e:  # антибот / мережа: пауза вже стоїть, вулицю — після неї
         log.warning("обхід: %s — %r", street, e)
         return False

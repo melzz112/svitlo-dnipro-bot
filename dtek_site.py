@@ -273,13 +273,14 @@ async def probe(streets: list[str] | None = None, pause: tuple[float, float] | N
         raise ValueError("немає вулиць для перевірки")
     lo, hi = pause or (DTEK_POLL_PAUSE_MIN, DTEK_POLL_PAUSE_MAX)
     out = Probe()
-    async with SITE_LOCK, _Session() as s:
+    async with _Session() as s:
         out.attention, out.streets, out.page_fetched = s.attention, s.streets, s.page_fetched
         for i, street in enumerate(streets):
             if i:
                 await asyncio.sleep(lo + random.random() * max(hi - lo, 0))  # не пачкою і не рівним ритмом
             try:
-                houses = await s.houses(street)
+                async with SITE_LOCK:  # по запиту, не на всю перевірку: обхід міста йде між вулицями підписників
+                    houses = await s.houses(street)
             except dtek_http.DtekError as e:
                 log.warning("ДТЕК: вулиця %s — %r; решту вулиць не смикаємо", street, e)
                 out.failed += streets[i:]
