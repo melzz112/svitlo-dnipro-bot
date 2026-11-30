@@ -156,11 +156,24 @@ async def stats_denied(m: Message):
     log.warning("/stats від чужого користувача %s", m.from_user.id if m.from_user else None)  # відповіді немає
 
 
+SRC_NEW_SEC = 600  # мітку /start пишемо лише новій людині: щойно створена, групу ще не обирала
+
+
+async def _remember_src(u: dict, text: str | None):
+    """t.me/bot?start=ads → «/start ads»: запам'ятовуємо, звідки прийшла нова людина (для /stats)."""
+    parts = (text or "").split(maxsplit=1)
+    src = re.sub(r"[^\w-]", "", parts[1])[:32] if len(parts) > 1 else ""
+    if src and not u.get("src") and not u.get("grp") and time.time() - (u.get("created") or 0) < SRC_NEW_SEC:
+        await db.set_user(u["id"], src=src)
+        u["src"] = src
+
+
 @router.message(CommandStart())
 @router.message(Command("menu"))
 async def start(m: Message, state: FSMContext):
     await state.clear()
     u = await db.get_user(m.from_user.id)
+    await _remember_src(u, m.text)
     if not u["grp"] and not _no_queue(u):
         await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(None, _prov(u)))
     else:

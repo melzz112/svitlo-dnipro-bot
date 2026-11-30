@@ -117,6 +117,23 @@ class TrackingTests(DbCase):
         self.assertEqual((await stats._counter("push"), await stats._counter("push_fail")), (2, 1))
 
 
+class SourceTests(DbCase):
+    async def test_start_param_saved_for_new_users_only(self):
+        import handlers
+
+        await handlers._remember_src(await db.get_user(1), "/start ads")
+        await handlers._remember_src(await db.get_user(1), "/start other")  # мітку не перезаписуємо
+        await db.set_user(2, grp="1.2")
+        await handlers._remember_src(await db.get_user(2), "/start ads")  # стара людина з групою — не рахуємо
+        await handlers._remember_src(await db.get_user(3), "/start")
+        await db.set_user(4, grp="1.1")
+        await db._exec("UPDATE users SET src='ads' WHERE id=4")
+        self.assertEqual([(await db.get_user(i))["src"] for i in (1, 2, 3)], ["ads", "", ""])
+        with patch("providers.get_schedule_days", AsyncMock(side_effect=ValueError("down"))):
+            text = await stats.build()
+        self.assertIn("Прийшли за посиланням: ads — 2 (обрали групу 1, за добу 2)", text)
+
+
 class ReportTests(DbCase):
     async def test_report_contents(self):
         await db.set_user(1, grp="1.2", street="вул. А", house="1")

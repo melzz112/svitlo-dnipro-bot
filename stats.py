@@ -50,6 +50,11 @@ async def build() -> str:
         f"Активних: за добу {act_24}, за тиждень {act_7}",
         f"ДТЕК {by_prov.get('dtek', 0)} · ЦЕК {by_prov.get('cek', 0)}",
     ]
+    srcs = await db._all("SELECT src, COUNT(*) n, SUM(grp IS NOT NULL) g, SUM(created>=?) d FROM users "
+                         "WHERE src!='' GROUP BY src ORDER BY n DESC", (now - DAY,))
+    if srcs:
+        lines.append("Прийшли за посиланням: " + ", ".join(
+            f"{escape(r['src'])} — {r['n']} (обрали групу {r['g']}, за добу {r['d']})" for r in srcs))
     if by_grp:
         top = sorted(by_grp.items(), key=lambda x: (-x[1], x[0]))
         lines.append("По групах: " + ", ".join(f"{g} — {n}" for g, n in top))
