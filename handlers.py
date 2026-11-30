@@ -269,7 +269,7 @@ OUTAGES_MAX = 3800  # ліміт Telegram — 4096 символів
 
 
 def outages_text(grp: str, houses: list, now: datetime) -> str:
-    """Усі адреси групи без світла за сайтом ДТЕК: по вулицях, найбільші першими; номери будинків — у рядок."""
+    """Вулиці групи без світла за сайтом ДТЕК (без номерів будинків): найбільші першими."""
     head = f"🏠 <b>Група {grp}: адреси без світла</b> · {now:%H:%M}\n"
     if not houses:
         return head + "\nЗа сайтом ДТЕК зараз усі відомі адреси групи зі світлом ✅"
@@ -278,14 +278,13 @@ def outages_text(grp: str, houses: list, now: datetime) -> str:
         why = "екстрене" if h.kind == "emergency" else dtek_site.reason(h)
         by.setdefault((h.street, why, dtek_site.short_dt(h.end)), []).append(h.num)
     total = len(houses)
-    lines = [head + f"Всього <b>{total}</b> адрес на {len({k[0] for k in by})} вулицях\n"]
+    lines = [head + f"Всього <b>{total}</b> адрес на {len({k[0] for k in by})} вулицях\n"]  # далі — лише вулиці
     shown = 0
     for (street, why, end), nums in sorted(by.items(), key=lambda x: (-len(x[1]), x[0][0])):
-        nums = sorted(nums, key=_house_sort)
         till = f" до {end}" if end else ""
-        line = f"📍 <b>{escape(street)}</b> — {len(nums)} · {escape(why)}{till}\n<i>{escape(', '.join(nums))}</i>"
+        line = f"📍 <b>{escape(street)}</b> — {len(nums)} буд. · {escape(why)}{till}"
         if sum(len(x) for x in lines) + len(line) > OUTAGES_MAX:
-            lines.append(f"\n… і ще {total - shown} адрес")
+            lines.append(f"… і ще {total - shown} адрес")
             break
         lines.append(line)
         shown += len(nums)

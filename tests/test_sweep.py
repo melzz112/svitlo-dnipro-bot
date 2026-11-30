@@ -123,10 +123,11 @@ def test_outages_list_and_button():
              [H("вул. Гаражна", "2", sub=ACC, end="18:56 30.11.2026")]
     text = handlers.outages_text("17.1", houses, datetime(2026, 11, 30, 16, 5, tzinfo=TZ))
     assert "Всього <b>4</b> адрес на 2 вулицях" in text
-    assert "📍 <b>вул. Всесвіту</b> — 3 · екстрене до 17:30 30.11\n<i>8, 9/А, 10</i>" in text
-    assert "📍 <b>вул. Гаражна</b> — 1 · аварійні ремонтні роботи до 18:56 30.11" in text
+    assert "📍 <b>вул. Всесвіту</b> — 3 буд. · екстрене до 17:30 30.11\n" in text
+    assert "9/А" not in text  # лише вулиці, без номерів будинків
+    assert "📍 <b>вул. Гаражна</b> — 1 буд. · аварійні ремонтні роботи до 18:56 30.11" in text
     assert text.index("Всесвіту") < text.index("Гаражна")
-    many = [H(f"вул. Довга {i}", str(n), sub=EM) for i in range(200) for n in range(1, 6)]
+    many = [H(f"вул. Довга {i}", str(n), sub=EM) for i in range(500) for n in range(1, 6)]
     long = handlers.outages_text("17.1", many, datetime.now(TZ))
     assert len(long) < 4096 and "… і ще" in long
     assert "зі світлом" in handlers.outages_text("17.1", [], datetime.now(TZ))
