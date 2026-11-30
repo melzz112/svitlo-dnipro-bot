@@ -6,7 +6,7 @@ import groups as G
 
 
 class Nav(CallbackData, prefix="nav"):
-    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del | support
+    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del | support | outages
     arg: str = ""
 
 
@@ -155,12 +155,15 @@ def sched_kb(day: str):
     return b.as_markup()
 
 
-def now_kb():
+def now_kb(outages: int = 0):
+    """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків."""
     b = InlineKeyboardBuilder()
     b.button(text="🔄 Оновити", callback_data=Nav(to="now"))
     b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today"))
+    if outages:
+        b.button(text=f"🏠 Які адреси без світла ({outages})", callback_data=Nav(to="outages"))
     _back(b)
-    b.adjust(2, 1)
+    b.adjust(2, *([1] if outages else []), 1)
     return b.as_markup()
 
 

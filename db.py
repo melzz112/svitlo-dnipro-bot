@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS alerts(
 );
 CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+-- останній стан кожного будинку на сайті ДТЕК (обхід усіх вулиць + перевірки вулиць підписників):
+-- з нього «Зараз» рахує, скільки адрес групи без світла і на яких вулицях
+CREATE TABLE IF NOT EXISTS site_houses(
+    street TEXT NOT NULL, num TEXT NOT NULL, groups TEXT, kind TEXT, sub_type TEXT, start TEXT, end_ TEXT,
+    cek TEXT, ts INTEGER NOT NULL, PRIMARY KEY(street, num)
+);
+CREATE INDEX IF NOT EXISTS site_houses_ts ON site_houses(ts);
 -- довідник сайту ДТЕК: усі вулиці м. Дніпро і всі їх будинки з чергами (збирає scripts/seed_streets.py,
 -- доповнює кожна успішна відповідь сайту). Будинок без черги — group_name NULL, is_no_queue = 1.
 CREATE TABLE IF NOT EXISTS dtek_streets(
@@ -319,6 +326,27 @@ async def find_house(street: str, house: str) -> dict | None:
 async def street_polled(street: str) -> bool:
     rows = await _all("SELECT last_polled_at FROM dtek_streets WHERE raw_name=?", (street,))
     return bool(rows and rows[0]["last_polled_at"])
+
+
+async def save_site_houses(street: str, rows: list[tuple]):
+    """Свіжа відповідь сайту по вулиці -> site_houses: (num, groups, kind, sub_type, start, end, cek).
+    Будинки, яких у відповіді вже немає, прибираємо, щоб не висіли зі старим станом."""
+    now = int(time.time())
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("DELETE FROM site_houses WHERE street=?", (street,))
+        await db.executemany(
+            "INSERT OR REPLACE INTO site_houses(street, num, groups, kind, sub_type, start, end_, cek, ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?)", [(street, *r, now) for r in rows])
+        await db.commit()
+
+
+async def site_houses(since: int) -> list[dict]:
+    return await _all("SELECT * FROM site_houses WHERE ts>=?", (since,))
+
+
+async def site_street_ts() -> dict[str, int]:
+    """Коли кожну вулицю востаннє бачили на сайті."""
+    return {r["street"]: r["t"] for r in await _all("SELECT street, MAX(ts) t FROM site_houses GROUP BY street")}
 
 
 async def directory_stats() -> dict:

@@ -323,7 +323,7 @@ async def verdict(grp: str, provider: str) -> str:
     return "\n".join(lines).rstrip()
 
 
-# дані перевірки адрес на сайті ДТЕК свіжі весь інтервал опитування (30 хв) + 10 хв запасу на паузи між вулицями
+# підсумок по групі (оновлюється щохвилини обходом і кожною перевіркою) свіжий весь інтервал опитування + 10 хв
 FRESH_SEC = (DTEK_POLL_INTERVAL_SEC or 15 * 60) + 10 * 60
 
 
@@ -345,14 +345,24 @@ def _site_until(s: dict, now: datetime) -> str | None:
 
 
 async def _group_share(grp: str, now: datetime, prefix: str = "🏠 Сайт ДТЕК") -> str | None:
-    """«🏠 Сайт ДТЕК: екстрене у 30 з 265 перевірених адрес групи, до 18:05 · вул. …» (дані ≤15 хв)."""
+    """«🚨 Сайт ДТЕК: 153 з 7789 адрес до 19:30 · вул. Всесвіту (38), вул. Мандриківська (30) та ще 10 вулиць».
+    Рахує всі відомі адреси групи (обхід міста + вулиці підписників): екстрені й аварії."""
     s = await _site_group(grp, now)
-    if not s or not s.get("off"):
+    n = (s or {}).get("out", (s or {}).get("off"))
+    if not s or not n:
         return None
     until = f" до <b>{u}</b>" if (u := _site_until(s, now)) else ""
-    streets = s.get("streets") or []
-    where = (f" · {escape(', '.join(streets))}" + (" та ін." if s.get("n_streets", 0) > len(streets) else "")) if streets else ""
-    return f"{prefix}: {s['off']} з {s['total']} адрес{until}{where}"
+    by = s.get("by_street") or [[x, 0] for x in s.get("streets") or []]
+    top = [f"{escape(st)} ({k})" if k else escape(st) for st, k in by[:3]]
+    rest = max(s.get("n_streets", len(by)) - len(top), 0)
+    where = (" · " + ", ".join(top) + (f" та ще {rest} {_streets_word(rest)}" if rest else "")) if top else ""
+    return f"{prefix}: {n} з {s['total']} адрес{until}{where}"
+
+
+def _streets_word(n: int) -> str:
+    if n % 10 == 1 and n % 100 != 11:
+        return "вулиця"
+    return "вулиці" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "вулиць"
 
 
 async def house_block(user: dict) -> str | None:

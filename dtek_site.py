@@ -6,7 +6,8 @@
 Тобто по кожному будинку видно його чергу (будь-яку X.Y; буває й без черги) і чи є зараз світло.
 method=getStreets віддає перелік усіх вулиць: {"streets": {"м. Дніпро": ["вул. …", …], …}}.
 
-Повний довідник вулиць і будинків збирає scripts/seed_streets.py; сервер опитує лише вулиці з підписниками.
+Повний довідник вулиць і будинків збирає scripts/seed_streets.py; сервер опитує вулиці з підписниками,
+а sweep.py по колу обходить усі вулиці міста — стан кожного будинку в site_houses.
 Перевірка вручну: python dtek_site.py [вулиця ...]
 """
 import asyncio
@@ -21,7 +22,8 @@ from datetime import datetime
 
 import dtek_http
 import groups as G
-from config import DTEK_BACKOFF_SEC, DTEK_POLL_PAUSE_MAX, DTEK_POLL_PAUSE_MIN, DTEK_STREETS, TZ
+from config import (DTEK_BACKOFF_SEC, DTEK_POLL_PAUSE_MAX, DTEK_POLL_PAUSE_MIN, DTEK_STREETS, DTEK_SWEEP_FRESH_SEC,
+                    TZ)
 
 log = logging.getLogger(__name__)
 
@@ -129,6 +131,9 @@ def parse_streets(html: str, city: str = CITY) -> list[str]:
     return [x.strip() for x in data if isinstance(x, str) and x.strip()]
 
 
+SITE_LOCK = asyncio.Lock()  # перевірка вулиць підписників і обхід міста не смикають сайт одночасно
+
+
 class _Session:
     """Сторінка (кукі + csrf + перелік вулиць) і запити «Перевірити адресу» в одній сесії curl_cffi.
     use_backoff=False — для сідера довідника з ПК: він сам вирішує, скільки чекати після відмови."""
@@ -178,6 +183,7 @@ class _Session:
         houses = parse_houses(street, payload)
         if cache:
             await _cache_houses(street, houses)
+            await remember(street, houses)
         return houses
 
 
@@ -190,6 +196,66 @@ async def _cache_houses(street: str, houses: list[House]):
         await db.save_houses(street, [(h.num, h.groups, h.cek) for h in houses])
     except Exception as e:  # довідник — не привід зламати перевірку
         log.warning("довідник будинків %s: %r", street, e)
+
+
+async def remember(street: str, houses: list[House]):
+    """Стан будинків вулиці -> site_houses (з нього «Зараз» рахує всю групу, а не лише вулиці підписників)."""
+    import db
+
+    try:
+        await db.save_site_houses(street, [(h.num, ",".join(h.groups), h.kind or "", h.sub_type, h.start, h.end, h.cek)
+                                           for h in houses])
+    except Exception as e:  # кеш стану — не привід зламати перевірку
+        log.warning("стан будинків %s: %r", street, e)
+
+
+def _from_row(r: dict) -> House:
+    return House(r["street"], r["num"], [g for g in (r["groups"] or "").split(",") if g], r["kind"] or None,
+                 r["sub_type"] or "", r["start"] or "", r["end_"] or "", r["cek"] or "")
+
+
+async def known_houses(fresh_sec: int = DTEK_SWEEP_FRESH_SEC) -> list[House]:
+    """Усі будинки, які бачили на сайті за fresh_sec (обхід міста + вулиці підписників)."""
+    import db
+
+    return [_from_row(r) for r in await db.site_houses(int(time.time()) - fresh_sec)]
+
+
+OUT_KINDS = ("emergency", "accident", "planned", "other")  # без світла не за графіком
+
+
+async def group_summary(houses: list[House] | None = None) -> dict[str, dict]:
+    """Підсумок по кожній групі з усіх відомих будинків -> kv site_grp:<група> для «Зараз»:
+    total — адрес групи бачимо, off — з них екстрене, out — без світла з будь-якої причини (екстрене, аварія…),
+    by_street — [[вулиця, скільки], …] за спаданням, end — найпізніше «до»."""
+    import db
+
+    houses = await known_houses() if houses is None else houses
+    out: dict[str, dict] = {}
+    for h in houses:
+        if h.cek:
+            continue
+        for g in h.groups:
+            s = out.setdefault(g, {"total": 0, "off": 0, "out": 0, "end": "", "streets_n": {}})
+            s["total"] += 1
+            if h.kind == "emergency":
+                s["off"] += 1
+            if h.kind in OUT_KINDS:
+                s["out"] += 1
+                s["streets_n"][h.street] = s["streets_n"].get(h.street, 0) + 1
+                if h.end and (not s["end"] or _dt_key(h.end) > _dt_key(s["end"])):
+                    s["end"] = h.end
+    now = int(time.time())
+    for g, s in out.items():
+        by = sorted(s.pop("streets_n").items(), key=lambda x: (-x[1], x[0]))
+        s.update(ts=now, by_street=by[:40], streets=[x[0] for x in by[:3]], n_streets=len(by))
+        await db.kv_set(f"site_grp:{g}", json.dumps(s, ensure_ascii=False))
+    return out
+
+
+async def group_outages(grp: str) -> list[House]:
+    """Будинки групи без світла (не за графіком) за останнім станом сайту — для списку «Які адреси без світла»."""
+    return [h for h in await known_houses() if grp in h.groups and h.kind in OUT_KINDS and not h.cek]
 
 
 async def _remember_streets(streets: list[str]):
@@ -207,7 +273,7 @@ async def probe(streets: list[str] | None = None, pause: tuple[float, float] | N
         raise ValueError("немає вулиць для перевірки")
     lo, hi = pause or (DTEK_POLL_PAUSE_MIN, DTEK_POLL_PAUSE_MAX)
     out = Probe()
-    async with _Session() as s:
+    async with SITE_LOCK, _Session() as s:
         out.attention, out.streets, out.page_fetched = s.attention, s.streets, s.page_fetched
         for i, street in enumerate(streets):
             if i:
@@ -547,16 +613,14 @@ async def apply(probe_: Probe) -> list[str]:
     import db
 
     changes = []
-    states = group_states(probe_.houses)
-    by_key = {h.key: h for h in probe_.houses}
+    for street in dict.fromkeys(h.street for h in probe_.houses):  # (у сесії сайту вже збережено — тут для тестів)
+        await remember(street, [h for h in probe_.houses if h.street == street])
+    houses = await known_houses()  # уся група: обхід міста + щойно перевірені вулиці
+    states = group_states(houses)
+    by_key = {h.key: h for h in houses}
+    await group_summary(houses)  # частку бачимо завжди — навіть нижче порогу пуша
     for grp in G.sort(set(states) | set(G.known())):
         st = states.get(grp)
-        if st:  # частку бачимо завжди — навіть нижче порогу пуша («🏠 екстрене у 30 з 265 адрес групи»)
-            await db.kv_set(f"site_grp:{grp}", json.dumps(
-                {"total": st.total, "off": len(st.off), "end": st.end, "ts": int(time.time()),
-                 "streets": list(dict.fromkeys(h.street for h in st.off))[:3],
-                 "n_streets": len({h.street for h in st.off})}, ensure_ascii=False
-            ))
         prev = json.loads(await db.kv_get(f"site_em:{grp}") or "null")
         if st and st.off and len(st.off) >= MIN_SHARE * st.total:
             if prev is None:

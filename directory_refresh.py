@@ -85,7 +85,7 @@ async def step(bot) -> bool:
     await _save(st)
     try:
         before = await _house_norms(street)
-        async with dtek_site._Session() as s:
+        async with dtek_site.SITE_LOCK, dtek_site._Session() as s:
             houses = await s.houses(street)  # пише будинки (нові — додає) й last_polled_at
         now = {norm_house(h.num) for h in houses}
         gone = before - now if now else set()  # порожня відповідь там, де були будинки, — збій, не знесення

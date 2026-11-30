@@ -27,7 +27,7 @@ from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
 from render import day_text
-from status import emergency_today, house_block, verdict
+from status import _site_group, emergency_today, house_block, verdict
 
 log = logging.getLogger(__name__)
 
@@ -255,7 +255,54 @@ async def now(cb: CallbackQuery):
     if house := await house_block(u):  # найточніше — що сайт ДТЕК каже саме про твій будинок
         text += f"{house}\n\n<b>Група {u['grp']}</b>\n"
     text += await verdict(u["grp"], _prov(u))
-    await edit(cb, text, kb.now_kb())
+    await edit(cb, text, kb.now_kb(await _outages_count(u)))
+
+
+async def _outages_count(u: dict) -> int:
+    if _prov(u) != "dtek" or not u.get("grp"):
+        return 0
+    s = await _site_group(u["grp"], datetime.now(TZ)) or {}
+    return int(s.get("out", s.get("off")) or 0)
+
+
+OUTAGES_MAX = 3800  # ліміт Telegram — 4096 символів
+
+
+def outages_text(grp: str, houses: list, now: datetime) -> str:
+    """Усі адреси групи без світла за сайтом ДТЕК: по вулицях, найбільші першими; номери будинків — у рядок."""
+    head = f"🏠 <b>Група {grp}: адреси без світла</b> · {now:%H:%M}\n"
+    if not houses:
+        return head + "\nЗа сайтом ДТЕК зараз усі відомі адреси групи зі світлом ✅"
+    by: dict[tuple, list[str]] = {}
+    for h in houses:
+        why = "екстрене" if h.kind == "emergency" else dtek_site.reason(h)
+        by.setdefault((h.street, why, dtek_site.short_dt(h.end)), []).append(h.num)
+    total = len(houses)
+    lines = [head + f"Всього <b>{total}</b> адрес на {len({k[0] for k in by})} вулицях\n"]
+    shown = 0
+    for (street, why, end), nums in sorted(by.items(), key=lambda x: (-len(x[1]), x[0][0])):
+        nums = sorted(nums, key=_house_sort)
+        till = f" до {end}" if end else ""
+        line = f"📍 <b>{escape(street)}</b> — {len(nums)} · {escape(why)}{till}\n<i>{escape(', '.join(nums))}</i>"
+        if sum(len(x) for x in lines) + len(line) > OUTAGES_MAX:
+            lines.append(f"\n… і ще {total - shown} адрес")
+            break
+        lines.append(line)
+        shown += len(nums)
+    lines.append("\n<i>Дані сайту ДТЕК: бот по колу перевіряє всі вулиці міста.</i>")
+    return "\n".join(lines)
+
+
+@router.callback_query(kb.Nav.filter(F.to == "outages"))
+async def outages(cb: CallbackQuery):
+    if not (u := await _need_group(cb)):
+        return
+    houses = await dtek_site.group_outages(u["grp"]) if _prov(u) == "dtek" else []
+    b = kb.InlineKeyboardBuilder()
+    b.button(text="🔄 Оновити", callback_data=kb.Nav(to="outages"))
+    b.button(text="⚡ Зараз", callback_data=kb.Nav(to="now"))
+    b.adjust(2)
+    await edit(cb, outages_text(u["grp"], houses, datetime.now(TZ)), b.as_markup())
 
 
 @router.callback_query(kb.Nav.filter(F.to == "chats"))

@@ -44,6 +44,13 @@ if os.getenv("DTEK_PROBE_SEC", "").strip() == "0":  # стара змінна: �
 DTEK_POLL_PAUSE_MIN = float(os.getenv("DTEK_POLL_PAUSE_MIN") or 3)
 DTEK_POLL_PAUSE_MAX = float(os.getenv("DTEK_POLL_PAUSE_MAX") or 5)
 DTEK_BACKOFF_SEC = int(os.getenv("DTEK_BACKOFF_SEC") or 1800)
+# Обхід усіх вулиць міста (sweep.py): «Зараз» бачить усі адреси групи, а не лише вулиці підписників.
+# Одна вулиця раз на DTEK_SWEEP_PAUSE_SEC (≈2245 вулиць -> ~2 год на коло); вулиці, де зараз немає світла, —
+# повторно щонайменше раз на DTEK_SWEEP_HOT_SEC. Стан будинку вважаємо відомим DTEK_SWEEP_FRESH_SEC.
+DTEK_SWEEP_ENABLED = os.getenv("DTEK_SWEEP_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+DTEK_SWEEP_PAUSE_SEC = float(os.getenv("DTEK_SWEEP_PAUSE_SEC") or 3)
+DTEK_SWEEP_HOT_SEC = int(os.getenv("DTEK_SWEEP_HOT_SEC") or 600)
+DTEK_SWEEP_FRESH_SEC = int(os.getenv("DTEK_SWEEP_FRESH_SEC") or 3 * 3600)
 
 # Браузерна сесія для сайту ДТЕК: AJAX (getStreets / getHomeNum) хоче кукі після JS-перевірки Incapsula.
 # Chromium (nodriver, headless) запускається на кілька секунд лише по кукі й User-Agent і одразу закривається.

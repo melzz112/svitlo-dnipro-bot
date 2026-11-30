@@ -18,6 +18,7 @@ import keyboards as kb
 import providers
 import status
 import svitlobot
+import sweep
 from config import (CITY, CROWD_MIN, DIGEST_HOUR, QUIET_FROM, QUIET_TO, DTEK_POLL_FAST_SEC, DTEK_POLL_INTERVAL_SEC, DTEK_STREETS, SOURCE, SVITLOBOT_ENABLED,
                     SVITLOBOT_BACKOFF_SEC, SVITLOBOT_POLL_INTERVAL, TZ)
 from providers import get_schedule
@@ -657,6 +658,7 @@ async def morning_digest(bot: Bot):
 async def loop(bot: Bot, every=60):
     """Сайт ДТЕК — раз на хвилину; аварії, «люди пишуть» і екстрені — кожні 15 с; графік — раз на хвилину."""
     asyncio.create_task(directory_refresh.run(bot))  # оновлення довідника (/db) — своїм темпом
+    asyncio.create_task(sweep.run())  # обхід усіх вулиць міста — «Зараз» бачить усі адреси групи
     n = 0
     while True:
         for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
