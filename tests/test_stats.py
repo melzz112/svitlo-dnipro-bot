@@ -162,3 +162,21 @@ class ReportTests(DbCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScheduleImageTests(unittest.TestCase):
+    def test_image_and_caption(self):
+        from providers import Slot
+        from render import caption_fits, day_image, day_text, schedule_pic
+
+        slots = [Slot(0, 1.5), Slot(4, 10.5), Slot(20, 21, "maybe")]
+        png = day_image(slots, now=8.2)
+        self.assertTrue(png.startswith(b"\x89PNG"))
+        self.assertIsNone(day_image([]))  # без відключень — картинка не потрібна
+        self.assertIsNone(day_image(None))
+        self.assertNotIn("🟥", day_text("1.1", slots, "Сьогодні"))  # квадратики — лише коли без картинки
+        self.assertIn("🟥", day_text("1.1", slots, "Сьогодні", grid=True))
+        pic = schedule_pic("1.1", slots, "Сьогодні")
+        self.assertIn("🟥", pic.fallback("x\n" + day_text("1.1", slots, "Сьогодні")))
+        self.assertTrue(caption_fits("<b>" + "а" * 1024 + "</b>"))  # теги не рахуються
+        self.assertFalse(caption_fits("а" * 1025))

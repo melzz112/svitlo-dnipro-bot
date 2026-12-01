@@ -157,6 +157,8 @@ class ScheduleSourceTests(unittest.IsolatedAsyncioTestCase):
             await notifier.tick(bot)
 
         messages = [(call.args[0], call.args[1]) for call in bot.send_message.await_args_list]
+        messages += [(call.args[0], call.kwargs["caption"]) for call in bot.send_photo.await_args_list]  # графіки — фото
+        self.assertEqual(bot.send_photo.await_count, 2)
         self.assertEqual(len(messages), 3)
         self.assertTrue(any(uid == 1 and "ДТЕК" in text and "YASNO" in text for uid, text in messages))
         self.assertTrue(any(uid == 2 and "ЦЕК" in text and "YASNO" in text for uid, text in messages))

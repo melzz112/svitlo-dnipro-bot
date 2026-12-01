@@ -160,8 +160,10 @@ class DbTestCase(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def sent(self):
-        out = [(c.args[0], c.args[1]) for c in self.bot.send_message.await_args_list]
+        out = ([(c.args[0], c.args[1]) for c in self.bot.send_message.await_args_list] +
+               [(c.args[0], c.kwargs["caption"]) for c in self.bot.send_photo.await_args_list])  # графіки — фото
         self.bot.send_message.reset_mock()
+        self.bot.send_photo.reset_mock()
         return out
 
     async def verdict(self, grp="1.2"):
@@ -305,13 +307,16 @@ class ScheduleScreenTests(DbTestCase):
     async def open_sched(self, day):
         cb = AsyncMock()
         cb.from_user.id = 1
+        cb.message.photo = None  # екран відкривають з текстового меню
         days = {
             "today": providers.DaySchedule({"1.2": [Slot(7.5, 10), Slot(16.5, 20.5)]}, "dtek", "20.11.2026 13:35"),
             "tomorrow": providers.DaySchedule({"1.2": [Slot(6, 10)]}, "dtek", "20.11.2026 13:35"),
         }
         with patch.object(handlers, "get_schedule_days", AsyncMock(return_value=days)):
             await handlers.sched(cb, kb.Nav(to="sched", arg=day))
-        return cb.message.edit_text.await_args.args[0]
+        cb.message.answer_photo.assert_awaited()  # графік — картинкою, текст — підписом
+        cb.message.delete.assert_awaited()
+        return cb.message.answer_photo.await_args.kwargs["caption"]
 
     async def test_today_shows_emergency_instead_of_schedule(self):
         self.assertIn("16:30–20:30", await self.open_sched("today"))  # без екстрених — звичайний графік

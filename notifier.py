@@ -8,6 +8,7 @@ from html import escape
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError
+from aiogram.types import BufferedInputFile
 
 import db
 import directory_refresh
@@ -22,7 +23,7 @@ import sweep
 from config import (CITY, CROWD_MIN, DIGEST_HOUR, QUIET_FROM, QUIET_TO, DTEK_POLL_FAST_SEC, DTEK_POLL_INTERVAL_SEC, DTEK_STREETS, SOURCE, SVITLOBOT_ENABLED,
                     SVITLOBOT_BACKOFF_SEC, SVITLOBOT_POLL_INTERVAL, TZ)
 from providers import get_schedule
-from render import day_text, hm, now_h, now_status
+from render import Pic, caption_fits, day_text, hm, now_h, now_status, schedule_pic
 
 log = logging.getLogger(__name__)
 
@@ -64,8 +65,9 @@ _rate: dict[int, list[float]] = {}
 _skipped: dict[int, int] = {}
 
 
-async def _send(bot: Bot, uid: int, text: str, urgent: bool = False):
-    """urgent — аварія в самому будинку людини (і відповідь на її ж дію): іде й у тихі години і без ліміту."""
+async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic | None = None):
+    """urgent — аварія в самому будинку людини (і відповідь на її ж дію): іде й у тихі години і без ліміту.
+    photo — картинка графіка: текст іде підписом до неї (якщо влазить у ліміт підпису)."""
     if not urgent and await in_quiet(uid):
         await db.bump("quiet_skip")
         return
@@ -82,7 +84,13 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False):
             text += (f"\n\nℹ️ Ще {n} {'оновлення' if n < 5 else 'оновлень'} за останню годину не надсилав, "
                      "щоб не спамити, — актуальне завжди в «⚡ Зараз».")
     try:
-        await bot.send_message(uid, text, reply_markup=kb.main_menu())
+        if photo and caption_fits(text):
+            msg = await bot.send_photo(uid, photo.file_id or BufferedInputFile(photo.png, "grafik.png"),
+                                       caption=text, reply_markup=kb.main_menu())
+            if not photo.file_id and msg.photo:  # далі тим самим людям — уже завантажене фото, без повторної заливки
+                photo.file_id = msg.photo[-1].file_id
+        else:
+            await bot.send_message(uid, photo.fallback(text) if photo else text, reply_markup=kb.main_menu())
         await db.bump("push")
     except TelegramForbiddenError:
         await db.set_user(uid, notify_on=0)  # заблокував бота
@@ -106,7 +114,7 @@ async def tick(bot: Bot):
         emergency = await db.get_emergency(prov)
 
         # 1) графік оновився / з'явився -> шлемо новий графік
-        changes: dict[str, list[str]] = {}  # grp -> готові тексти
+        changes: dict[str, list[tuple[str, Pic | None]]] = {}  # grp -> готові тексти з картинкою графіка
         for day, d in dates.items():
             schedule = days[day]
             for grp, slots in schedule.groups.items():
@@ -130,23 +138,24 @@ async def tick(bot: Bot):
                     head = f"📅 <b>{name}: з'явився графік на {title.lower()}</b>"
                 else:
                     head = f"🔄 <b>{name}: графік на {title.lower()} оновився</b>\nБуло: {old}\nСтало: <b>{new}</b>"
-                text = f"{head}\n\n{day_text(grp, slots, title)}"
+                pic = schedule_pic(grp, slots, title, t if day == "today" else None)
+                text = f"{head}\n\n{day_text(grp, slots, title, grid=pic is None)}"
                 if label := schedule.label():
                     text += f"\n\n{label}"
                 if day == "today" and emergency:
                     text += "\n\n🚨 Зараз діють екстрені відключення — вони можуть бути поза цим графіком."
-                changes.setdefault(grp, []).append(text)
+                changes.setdefault(grp, []).append((text, pic))
         if not initialized and any(schedule.groups for schedule in days.values()):
             await db.kv_set("sched_init", "1")
 
         for c in yasno_changes:
             if c.provider == prov and c.date in dates.values():
-                changes.setdefault(c.grp, []).append(change_text(c, name, emergency and c.day == "today"))
+                changes.setdefault(c.grp, []).append(change_text(c, name, emergency and c.day == "today", t))
         for u in users:
             if not u["notify_on"] or _prov(u) != prov:
                 continue
-            for text in changes.get(u["grp"], []):
-                await _send(bot, u["id"], text)
+            for text, pic in changes.get(u["grp"], []):
+                await _send(bot, u["id"], text, photo=pic)
                 await asyncio.sleep(0.05)
             # 2) попередження перед відключенням — шлемо і під час екстрених (так просять користувачі)
             for s in days["today"].groups.get(u["grp"], []):
@@ -159,8 +168,8 @@ async def tick(bot: Bot):
                     )
 
 
-def change_text(c, name: str, emergency: bool = False) -> str:
-    """Зміна графіка черги з YASNO -> текст пуша: було / стало / що додали й прибрали."""
+def change_text(c, name: str, emergency: bool = False, now: float | None = None) -> tuple[str, Pic | None]:
+    """Зміна графіка черги з YASNO -> текст пуша (було / стало / що додали й прибрали) і картинка графіка."""
     title = "Сьогодні" if c.day == "today" else "Завтра"
     if c.old is None:
         head = f"📅 <b>{name}: з'явився графік на {title.lower()}</b> · група <b>{c.grp}</b>"
@@ -171,11 +180,12 @@ def change_text(c, name: str, emergency: bool = False) -> str:
             head += f"\n➕ Додали: {_slots_str(c.added)}"
         if c.removed:
             head += f"\n➖ Прибрали: {_slots_str(c.removed)}"
-    text = f"{head}\n\n{day_text(c.grp, c.new, title)}\n\n"
+    pic = schedule_pic(c.grp, c.new, title, now if c.day == "today" else None)
+    text = f"{head}\n\n{day_text(c.grp, c.new, title, grid=pic is None)}\n\n"
     text += f"🕒 Оновлено {escape(c.updated)} · сайт YASNO" if c.updated else "ℹ️ Джерело: сайт YASNO"
     if emergency:
         text += "\n\n🚨 Зараз діють екстрені відключення — вони можуть бути поза цим графіком."
-    return text
+    return text, pic
 
 
 # ---------- «вимкнули» — один раз: замок на групу ----------

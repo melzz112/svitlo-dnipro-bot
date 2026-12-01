@@ -12,7 +12,8 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineQuery, Message, ReplyKeyboardRemove
+from aiogram.types import (BufferedInputFile, CallbackQuery, InlineQuery, InputMediaPhoto, Message,
+                           ReplyKeyboardRemove)
 
 import db
 import directory_refresh
@@ -26,7 +27,7 @@ from address import (norm_house, other_town, parse_text_address, reverse_geocode
 from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
-from render import day_text
+from render import caption_fits, day_image, day_text, now_h
 from status import _site_group, emergency_today, house_block, verdict
 
 log = logging.getLogger(__name__)
@@ -79,8 +80,35 @@ def _menu_text(u: dict) -> str:
 
 
 async def edit(cb: CallbackQuery, text: str, markup):
+    if getattr(cb.message, "photo", None):  # з картинки графіка — на текстовий екран: фото в текст не перетворити, шлемо нове
+        await _replace(cb, cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True))
+        return
     try:
         await cb.message.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
+    except TelegramBadRequest as e:
+        if "not modified" not in str(e):
+            raise
+    await _ack(cb)
+
+
+async def _replace(cb: CallbackQuery, send):
+    """Нове повідомлення замість поточного (тексту на фото чи навпаки): спершу шлемо, потім прибираємо старе."""
+    await send
+    try:
+        await cb.message.delete()
+    except TelegramBadRequest:
+        pass  # старше 48 год — Telegram не дає видалити; лишається вище в чаті
+    await _ack(cb)
+
+
+async def edit_photo(cb: CallbackQuery, png: bytes, caption: str, markup):
+    """Екран з картинкою (графік). Якщо картинки немає чи підпис задовгий — звичайний текст."""
+    photo = BufferedInputFile(png, "grafik.png")
+    if not getattr(cb.message, "photo", None):
+        await _replace(cb, cb.message.answer_photo(photo, caption=caption, reply_markup=markup))
+        return
+    try:
+        await cb.message.edit_media(InputMediaPhoto(media=photo, caption=caption), reply_markup=markup)
     except TelegramBadRequest as e:
         if "not modified" not in str(e):
             raise
@@ -226,6 +254,7 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
     em = await emergency_today(u["grp"], _prov(u)) if day == "today" else None
     schedule = (await get_schedule_days(_prov(u)))[day]
     slots = schedule.groups.get(u["grp"])
+    png = day_image(slots, now_h() if day == "today" else None)
     text = f"🏢 {_pname(u)}\n" + day_text(u["grp"], slots, title)
     if em:  # графік показуємо завжди, але з попередженням, що під час екстрених він може не діяти
         text = f"{em}\n\n" + text
@@ -237,7 +266,12 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
         text += "\n\n🚨 За даними YASNO діють екстрені відключення."
     elif slots is None and schedule.source == "channel":
         text += CHANNEL_NOTE
-    await edit(cb, text, kb.sched_kb(day))
+    if png and caption_fits(text):
+        await edit_photo(cb, png, text, kb.sched_kb(day))
+        return
+    # без картинки (чи підпис задовгий для фото) — текстом, зі смужкою з квадратиків
+    grid = day_text(u["grp"], slots, title, grid=True)
+    await edit(cb, text.replace(day_text(u["grp"], slots, title), grid, 1), kb.sched_kb(day))
 
 
 def _crowd_line(stats: dict, chat: dict | None = None) -> str:
