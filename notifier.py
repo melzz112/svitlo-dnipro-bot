@@ -34,9 +34,6 @@ def _slots_str(slots) -> str:
     return ", ".join(parts) or "без відключень"
 
 
-SITE_SOURCES = ("dtek", "yasno", "oua")  # «офіційніші» за Telegram-канали
-
-
 def _pkey(provider: str, name: str) -> str:
     """Ключі kv: у ДТЕК — старі (без префікса), щоб після деплою не було хибних «оновився»."""
     return name if provider == "dtek" else f"{provider}_{name}"
@@ -105,51 +102,20 @@ async def tick(bot: Bot):
     dates = providers.schedule_dates(today)
     users = await db.users_with_group()
     t = now_h()
-    initialized = await db.kv_get("sched_init") is not None  # перший прохід після деплою — без пушів
-
     schedules = await asyncio.gather(*(providers.get_schedule_days(prov, today=today) for prov in db.PROVIDERS))
-    yasno_changes = providers.drain_schedule_changes()  # детектор знімків YASNO (обидва постачальники)
     for prov, days in zip(db.PROVIDERS, schedules):
         name = db.PROVIDER_NAME[prov]
         emergency = await db.get_emergency(prov)
 
-        # 1) графік оновився / з'явився -> шлемо новий графік
+        # 1) графік з'явився / змінився -> один пуш, лише з офіційного джерела (ДТЕК — сайт ДТЕК, ЦЕК — YASNO)
         changes: dict[str, list[tuple[str, Pic | None]]] = {}  # grp -> готові тексти з картинкою графіка
-        for day, d in dates.items():
-            schedule = days[day]
-            for grp, slots in schedule.groups.items():
-                key, new = f"{_pkey(prov, 'sched')}:{d}:{grp}", _slots_str(slots)
-                src_key = f"{_pkey(prov, 'schedsrc')}:{d}:{grp}"
-                old = await db.kv_get(key)
-                if old == new:
-                    continue
-                old_src = await db.kv_get(src_key)
-                if schedule.source == "channel" and old_src in SITE_SOURCES:
-                    # сайт тимчасово недоступний, а в каналах інша (часто старіша) версія — не смикаємо людей
-                    # і не перезаписуємо: коли сайт повернеться з тим самим графіком, пуша теж не буде
-                    log.info("skip %s %s %s: site->channel fallback (%s vs %s)", prov, d, grp, old, new)
-                    continue
-                await db.kv_set(key, new)
-                await db.kv_set(src_key, schedule.source)
-                if not initialized or schedule.source == "yasno":
-                    continue  # зміни YASNO по чергах шле детектор знімків (send_schedule_changes) — без дублів
-                title = "Сьогодні" if day == "today" else "Завтра"
-                if old is None:
-                    head = f"📅 <b>{name}: з'явився графік на {title.lower()}</b>"
-                else:
-                    head = f"🔄 <b>{name}: графік на {title.lower()} оновився</b>\nБуло: {old}\nСтало: <b>{new}</b>"
-                pic = schedule_pic(grp, slots, title, t if day == "today" else None)
-                text = f"{head}\n\n{day_text(grp, slots, title, grid=pic is None)}"
-                if label := schedule.label():
-                    text += f"\n\n{label}"
-                if day == "today" and emergency:
-                    text += "\n\n🚨 Зараз діють екстрені відключення — вони можуть бути поза цим графіком."
-                changes.setdefault(grp, []).append((text, pic))
-        if not initialized and any(schedule.groups for schedule in days.values()):
-            await db.kv_set("sched_init", "1")
-
-        for c in yasno_changes:
-            if c.provider == prov and c.date in dates.values():
+        try:
+            found = await providers.track_changes(prov, today, days)
+        except Exception:  # знімки — не привід зламати попередження
+            log.exception("графік %s: порівняння не вдалось", prov)
+            found = []
+        for c in found:
+            if c.date in dates.values():
                 changes.setdefault(c.grp, []).append(change_text(c, name, emergency and c.day == "today", t))
         for u in users:
             if not u["notify_on"] or _prov(u) != prov:
@@ -169,7 +135,7 @@ async def tick(bot: Bot):
 
 
 def change_text(c, name: str, emergency: bool = False, now: float | None = None) -> tuple[str, Pic | None]:
-    """Зміна графіка черги з YASNO -> текст пуша (було / стало / що додали й прибрали) і картинка графіка."""
+    """Зміна графіка черги -> текст пуша (було / стало / що додали й прибрали) і картинка графіка."""
     title = "Сьогодні" if c.day == "today" else "Завтра"
     if c.old is None:
         head = f"📅 <b>{name}: з'явився графік на {title.lower()}</b> · група <b>{c.grp}</b>"
@@ -182,7 +148,8 @@ def change_text(c, name: str, emergency: bool = False, now: float | None = None)
             head += f"\n➖ Прибрали: {_slots_str(c.removed)}"
     pic = schedule_pic(c.grp, c.new, title, now if c.day == "today" else None)
     text = f"{head}\n\n{day_text(c.grp, c.new, title, grid=pic is None)}\n\n"
-    text += f"🕒 Оновлено {escape(c.updated)} · сайт YASNO" if c.updated else "ℹ️ Джерело: сайт YASNO"
+    src = {"yasno": "сайт YASNO", "dtek": "сайт ДТЕК", "oua": "сайт ДТЕК"}.get(c.source, "сайт YASNO")
+    text += f"🕒 Оновлено {escape(c.updated)} · {src}" if c.updated else f"ℹ️ Джерело: {src}"
     if emergency:
         text += "\n\n🚨 Зараз діють екстрені відключення — вони можуть бути поза цим графіком."
     return text, pic

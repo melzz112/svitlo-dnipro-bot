@@ -149,7 +149,7 @@ class _Session:
                 raise dtek_http.Backoff(f"пауза ще {int(dtek_http.backoff_left())} с")
             await dtek_http.ensure_browser_session()
             if cached := dtek_http.cached_page():
-                self.csrf, self.update = cached["csrf"], cached.get("update")
+                self.csrf, self.update = cached["csrf"], await _fact_update()
                 self.attention, self.streets, self.page_fetched = None, [], False
                 return self
         r = await dtek_http.request("GET", PAGE_URL, use_backoff=self.use_backoff)
@@ -159,8 +159,8 @@ class _Session:
             if self.use_backoff:
                 dtek_http.backoff("сторінка без csrf/DisconSchedule")
             raise dtek_http.Blocked("сторінка ДТЕК без csrf/DisconSchedule — схоже, антибот")
-        update = re.search(r'DisconSchedule\.fact\s*=\s*\{.*?"update"\s*:\s*"([^"]+)"', r.text, re.S)
-        self.update = update and update.group(1)
+        await _page_fact(r.text)
+        self.update = await _fact_update()
         self.csrf = token.group(1)
         self.attention = extract_attention(r.text)
         self.streets = parse_streets(r.text)
@@ -178,6 +178,9 @@ class _Session:
 
     async def houses(self, street: str, cache: bool = True) -> list[House]:
         payload = await dtek_http.ajax(_form(street, self.update), self.csrf, use_backoff=self.use_backoff)
+        if payload.get("fact"):  # графік на сайті новіший за наш — сайт поклав його у відповідь
+            await _save_fact(payload["fact"])
+            self.update = await _fact_update()
         if not payload.get("result", True) and not payload.get("data"):
             raise ValueError(f"ДТЕК: вулиця {street} — result=false")
         houses = parse_houses(street, payload)
@@ -185,6 +188,35 @@ class _Session:
             await _cache_houses(street, houses)
             await remember(street, houses)
         return houses
+
+
+async def _fact_update() -> str:
+    import providers
+
+    try:
+        return await providers.dtek_fact_update()
+    except Exception as e:  # графік — не привід зламати перевірку адрес
+        log.warning("графік ДТЕК: %r", e)
+        return providers.FACT_NONE
+
+
+async def _save_fact(fact):
+    import providers
+
+    try:
+        await providers.save_dtek_fact(fact)
+    except Exception as e:
+        log.warning("графік ДТЕК: не збережено %r", e)
+
+
+async def _page_fact(html: str):
+    """DisconSchedule.fact зі сторінки -> збережений графік ДТЕК."""
+    m = re.search(r"DisconSchedule\.fact\s*=\s*(\{.*?\})\s*;?\s*</script>", html, re.S)
+    if m:
+        try:
+            await _save_fact(json.loads(m.group(1)))
+        except ValueError:
+            pass
 
 
 async def _cache_houses(street: str, houses: list[House]):

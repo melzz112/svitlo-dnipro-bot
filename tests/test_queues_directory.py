@@ -333,19 +333,21 @@ class DtekPageBlockedTests(DbCase):
         channel.assert_awaited()
 
 
-class YasnoChangeTests(DbCase):
+class ScheduleChangeTests(DbCase):
     async def test_detects_changes_per_queue_and_pushes_subscribers(self):
         today = datetime.now(TZ).date()
 
-        def days(slots_141, slots_181):
-            return {"today": DaySchedule({"14.1": slots_141, "18.1": slots_181, "1.1": [Slot(8, 10)]}, "yasno",
-                                         "20.11.2026 08:14"), "tomorrow": DaySchedule(source="yasno")}
+        def days(slots_141, slots_181, source="dtek"):
+            return {"today": DaySchedule({"14.1": slots_141, "18.1": slots_181, "1.1": [Slot(8, 10)]}, source,
+                                         "20.11.2026 08:14"), "tomorrow": DaySchedule(source=source)}
 
-        first = await providers.track_yasno("dtek", today, days([Slot(10, 12)], [Slot(16, 18)]))
+        first = await providers.track_changes("dtek", today, days([Slot(10, 12)], [Slot(16, 18)]))
         self.assertEqual(first, [])  # перший знімок — без пушів
-        self.assertEqual(await providers.track_yasno("dtek", today, days([Slot(10, 12)], [Slot(16, 18)])), [])
-        providers.drain_schedule_changes()
-        changes = await providers.track_yasno("dtek", today, days([Slot(10, 13), Slot(20, 21)], [Slot(16, 18)]))
+        self.assertEqual(await providers.track_changes("dtek", today, days([Slot(10, 12)], [Slot(16, 18)])), [])
+        # запасні джерела (YASNO, канали) для ДТЕК пушів не дають — і знімок не чіпають
+        self.assertEqual(await providers.track_changes("dtek", today, days([Slot(1, 2)], [Slot(3, 4)], "yasno")), [])
+        self.assertEqual(await providers.track_changes("dtek", today, days([Slot(1, 2)], [Slot(3, 4)], "channel")), [])
+        changes = await providers.track_changes("dtek", today, days([Slot(10, 13), Slot(20, 21)], [Slot(16, 18)]))
         self.assertEqual([c.grp for c in changes], ["14.1"])  # 18.1 і 1.1 не змінились
         c = changes[0]
         self.assertEqual(c.added, [Slot(12, 13), Slot(20, 21)])
@@ -356,7 +358,8 @@ class YasnoChangeTests(DbCase):
         await db.set_user(1, grp="14.1", provider="dtek")
         await db.set_user(2, grp="18.1", provider="dtek")
         await db.set_user(3, grp="14.1", provider="cek")
-        await db.kv_set("sched_init", "1")
+        await db.save_snapshots("dtek-site", today.isoformat(), [
+            ("14.1", providers.slots_hash([Slot(10, 12)]), providers.slots_json([Slot(10, 12)]))])
 
         async def fetch(provider, *, today):
             return days([Slot(10, 13), Slot(20, 21)], [Slot(16, 18)]) if provider == "dtek" else {
@@ -373,8 +376,8 @@ class YasnoChangeTests(DbCase):
         self.assertIn("графік на сьогодні змінився</b> · група <b>14.1", text)
         self.assertIn("Було: 10:00–12:00", text)
         self.assertIn("➕ Додали: 12:00–13:00, 20:00–21:00", text)
-        self.assertIn("YASNO", text)
-        self.assertEqual(json.loads((await db.get_snapshots("dtek", today.isoformat()))["14.1"]["slots"]),
+        self.assertIn("сайт ДТЕК", text)
+        self.assertEqual(json.loads((await db.get_snapshots("dtek-site", today.isoformat()))["14.1"]["slots"]),
                          [[10, 13, "off"], [20, 21, "off"]])
 
 

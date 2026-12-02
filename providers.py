@@ -128,6 +128,63 @@ def _fact_groups(day_data: dict | None, provider: str = "dtek") -> dict[str, dic
     return {g: out[g] for g in G.sort(out)}
 
 
+def parse_dtek_fact(fact: dict, today: date) -> dict[str, DaySchedule]:
+    """DisconSchedule.fact сайту ДТЕК ({"data": {ts: {"GPV1.1": {...}}}, "update": ...}) -> графік на сьогодні/завтра."""
+    by_date = {datetime.fromtimestamp(int(ts), TZ).date(): groups for ts, groups in (fact.get("data") or {}).items()}
+    out = {}
+    for day, d in schedule_dates(today).items():
+        groups = {g: parse_dtek_hours(hours) for g, hours in _fact_groups(by_date.get(d)).items()}
+        if groups:
+            G.register(groups)
+            out[day] = DaySchedule(groups, "dtek", fact.get("update"))
+    return out
+
+
+# ---------- графік ДТЕК з відповідей «Перевірити адресу» ----------
+# Запит getHomeNum з полем updateFact: якщо графік на сайті новіший, ДТЕК кладе в відповідь свіжий «fact».
+# Бот і так щохвилини перевіряє вулиці (підписники, обхід міста), тож графік ДТЕК приходить без зайвих запитів.
+FACT_KEY = "dtek_fact"
+FACT_NONE = "01.01.2020 00:00"  # «у нас графіка ще немає» — сайт відповість повним fact
+
+
+def _fact_ts(update: str | None) -> float:
+    try:
+        return datetime.strptime(update or "", "%d.%m.%Y %H:%M").timestamp()
+    except ValueError:
+        return 0.0
+
+
+async def dtek_fact() -> dict | None:
+    import db
+
+    return json.loads(await db.kv_get(FACT_KEY) or "null")
+
+
+async def dtek_fact_update() -> str:
+    """Що слати в updateFact: версія збереженого графіка (або «немає» — отримаємо повний)."""
+    return ((await dtek_fact()) or {}).get("update") or FACT_NONE
+
+
+async def save_dtek_fact(fact) -> bool:
+    """fact з відповіді сайту чи сторінки -> kv (лише новіший за збережений). True — збережено."""
+    import db
+
+    if not isinstance(fact, dict) or not isinstance(fact.get("data"), dict):
+        return False
+    old = await dtek_fact()
+    if old and _fact_ts(fact.get("update")) < _fact_ts(old.get("update")):
+        return False
+    await db.kv_set(FACT_KEY, json.dumps({"update": fact.get("update"), "data": fact["data"]}, ensure_ascii=False))
+    if not old or old.get("update") != fact.get("update"):
+        log.info("ДТЕК: графік оновлено %s", fact.get("update"))
+    return True
+
+
+async def fact_schedule(today: date) -> dict[str, DaySchedule]:
+    fact = await dtek_fact()
+    return parse_dtek_fact(fact, today) if fact else {}
+
+
 async def fetch_dtek(today: date) -> dict[str, DaySchedule]:
     import dtek_http
 
@@ -139,13 +196,8 @@ async def fetch_dtek(today: date) -> dict[str, DaySchedule]:
         raise ValueError("DisconSchedule.fact не знайдено на сторінці ДТЕК")
     fact = json.loads(m.group(1))
     set_notice("dtek", extract_attention(r.text))
-    by_date = {datetime.fromtimestamp(int(ts), TZ).date(): groups for ts, groups in fact["data"].items()}
-    out = {}
-    for day, d in schedule_dates(today).items():
-        groups = {g: parse_dtek_hours(hours) for g, hours in _fact_groups(by_date.get(d)).items()}
-        if groups:
-            G.register(groups)
-            out[day] = DaySchedule(groups, "dtek", fact.get("update"))
+    await save_dtek_fact(fact)
+    out = parse_dtek_fact(fact, today)
     if not out:
         raise ValueError("На сайті ДТЕК немає графіка на сьогодні або завтра")
     return out
@@ -334,11 +386,6 @@ async def _site_schedule(source: str, provider: str, today: date) -> dict[str, D
         _site_last_good[key] = (today, time.monotonic(), snapshot)
         if source == "yasno":
             await _health(True)
-        if source == "yasno":
-            try:
-                await track_yasno(provider, today, snapshot)
-            except Exception:  # знімки — не привід лишити людей без графіка
-                log.exception("YASNO: порівняння графіків %s не вдалось", provider)
         return snapshot
 
 
@@ -351,14 +398,22 @@ async def get_schedule_days(provider="dtek", *, today: date | None = None) -> di
     import dtek_http
 
     dates = schedule_dates(today)
-    # YASNO — головне джерело (готовий API, без антибота); сайт ДТЕК — лише якщо більше ніде немає й він не на паузі
-    days = dict(await _site_schedule("yasno", provider, today) or {})
-    if provider == "dtek" and dates.keys() - days.keys():  # у outage-data-ua фактичний графік лише ДТЕК
-        for day, schedule in (await _site_schedule("oua", provider, today) or {}).items():
-            days.setdefault(day, schedule)
-    if provider == "dtek" and SOURCE == "dtek" and dates.keys() - days.keys() and not dtek_http.backoff_left():
-        for day, schedule in (await _site_schedule("dtek", provider, today) or {}).items():
-            days.setdefault(day, schedule)
+    days: dict[str, DaySchedule] = {}
+    if provider == "dtek":
+        # ДТЕК — головне джерело: графік з відповідей сайту (fact), або його дзеркало outage-data-ua — що новіше
+        fact = await fact_schedule(today)
+        oua = await _site_schedule("oua", provider, today) or {}
+        for day in dates:
+            best = max((x for x in (fact.get(day), oua.get(day)) if x and x.groups),
+                       key=lambda x: _fact_ts(x.updated), default=None)
+            if best:
+                days[day] = best
+        if SOURCE == "dtek" and dates.keys() - days.keys() and not dtek_http.backoff_left() and not fact:
+            for day, schedule in (await _site_schedule("dtek", provider, today) or {}).items():
+                days.setdefault(day, schedule)
+    # YASNO — для ЦЕК головне, для ДТЕК — запасне (лише показ, пушів з нього немає)
+    for day, schedule in (await _site_schedule("yasno", provider, today) or {}).items():
+        days.setdefault(day, schedule)
     for day, d in dates.items():
         if day not in days:
             days[day] = await channel_schedule(provider, d)
@@ -391,7 +446,7 @@ async def get_schedule(provider="dtek") -> Schedule:
     return {day: schedule.groups for day, schedule in (await get_schedule_days(provider)).items()}
 
 
-# ---------- YASNO: що змінилось у графіку кожної черги ----------
+# ---------- що змінилось у графіку кожної черги ----------
 
 
 @dataclass
@@ -403,6 +458,7 @@ class ScheduleChange:
     old: list[Slot] | None  # None — графіка на цей день для черги ще не було
     new: list[Slot]
     updated: str | None = None
+    source: str = "yasno"
 
     @property
     def added(self) -> list[Slot]:
@@ -446,21 +502,26 @@ def _load_slots(raw: str) -> list[Slot]:
     return [Slot(a, b, k) for a, b, k in json.loads(raw or "[]")]
 
 
-_schedule_changes: list[ScheduleChange] = []
+# Звідки графік вважаємо офіційним і шлемо пуш про зміну: ДТЕК — лише сайт ДТЕК (або його дзеркало),
+# ЦЕК — YASNO. Запасні джерела (YASNO для ДТЕК, Telegram-канали) лише показуються, пушів з них немає —
+# інакше той самий графік приходив двічі: спершу з каналів, потім з іншого сайту.
+PUSH_SOURCES = {"dtek": ("dtek", "oua"), "cek": ("yasno",)}
+SNAPSHOT_KEY = {"dtek": "dtek-site", "cek": "cek"}  # ключ знімків (окремий від старих знімків YASNO для ДТЕК)
 
 
-async def track_yasno(provider: str, today: date, days: dict[str, DaySchedule]) -> list[ScheduleChange]:
-    """Свіжа відповідь YASNO -> слоти кожної черги проти збереженого знімка (schedule_snapshots).
-    Зміни накопичуються для notifier (drain_schedule_changes). Перший знімок постачальника — без пушів."""
+async def track_changes(provider: str, today: date, days: dict[str, DaySchedule]) -> list[ScheduleChange]:
+    """Графік з офіційного джерела -> слоти кожної черги проти збереженого знімка (schedule_snapshots).
+    Перший знімок постачальника — без пушів. Той самий графік з іншого офіційного джерела — не зміна."""
     import db
 
-    first = not await db.has_snapshots(provider)
+    key = SNAPSHOT_KEY.get(provider, provider)
+    first = not await db.has_snapshots(key)
     changes = []
     for day, d in schedule_dates(today).items():
         sched = days.get(day)
-        if not sched or not sched.groups:
+        if not sched or not sched.groups or sched.source not in PUSH_SOURCES.get(provider, ()):
             continue
-        prev = await db.get_snapshots(provider, d.isoformat())
+        prev = await db.get_snapshots(key, d.isoformat())
         rows = []
         for grp, slots in sched.groups.items():
             h = slots_hash(slots)
@@ -470,14 +531,7 @@ async def track_yasno(provider: str, today: date, days: dict[str, DaySchedule]) 
             rows.append((grp, h, slots_json(slots)))
             if not first:
                 changes.append(ScheduleChange(provider, day, d, grp, _load_slots(old["slots"]) if old else None,
-                                              list(slots), sched.updated))
+                                              list(slots), sched.updated, sched.source))
         if rows:
-            await db.save_snapshots(provider, d.isoformat(), rows)
-    _schedule_changes.extend(changes)
+            await db.save_snapshots(key, d.isoformat(), rows)
     return changes
-
-
-def drain_schedule_changes() -> list[ScheduleChange]:
-    out = list(_schedule_changes)
-    _schedule_changes.clear()
-    return out

@@ -10,7 +10,8 @@
 3) Ctrl+C — зупинка; кожна вулиця зберігається одразу, тож повторний запуск докачує решту.
 
 Перенести на сервер (у робочу БД бота, користувачів не чіпає):
-    python scripts/seed_streets.py --import-from dtek_seed.db --db-path /data/svitlo.db
+    python scripts/seed_streets.py --import-from dtek_seed.db --db-path /data/svitlo.db --prune
+(--prune — ще й прибрати перейменовані / прибрані ДТЕК вулиці; адреси людей переносяться на нову назву.)
 """
 import argparse
 import asyncio
@@ -152,9 +153,9 @@ async def seed(args):
     log("Черги: " + ", ".join(grps))
 
 
-def import_from(src: str, dst: str):
+def import_from(src: str, dst: str, prune: bool = False):
     """Довідник з src (зібраний на ПК) -> робоча БД бота dst: вулиці й будинки upsert, інше не чіпаємо.
-    Схема dst має бути актуальна (main() спершу робить db.init)."""
+    Схема dst має бути актуальна (main() спершу робить db.init). prune — ще й прибрати вулиці, яких немає в src."""
     con = sqlite3.connect(dst)
     con.execute("ATTACH DATABASE ? AS seed", (src,))
     with con:
@@ -173,9 +174,49 @@ def import_from(src: str, dst: str):
             "group_name=excluded.group_name, is_no_queue=excluded.is_no_queue, updated_at=excluded.updated_at "
             "WHERE excluded.updated_at >= dtek_houses.updated_at"
         )
+    if prune:
+        prune_gone(con)
     streets, houses = (con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("dtek_streets", "dtek_houses"))
     con.close()
     log(f"Імпортовано в {dst}: вулиць {streets}, будинків {houses}")
+
+
+def street_sig(name: str) -> tuple[str, ...]:
+    """«вул. Дмитра Скоробогатова» і «Вул. Скоробогатова Дмитра» -> той самий підпис (слова назви без типу)."""
+    return tuple(sorted(street_core(name).lower().replace(" ", " ").split()))
+
+
+def prune_gone(con: sqlite3.Connection):
+    """Вулиці, яких уже немає в переліку ДТЕК (перейменували / прибрали), — геть з довідника і стану будинків:
+    інакше обхід міста щоразу отримує result=false. Адреси людей на таких вулицях переносимо на вулицю з тими
+    самими словами назви («вул. Дмитра Скоробогатова» -> «вул. Скоробогатова Дмитра»), решту — показуємо."""
+    fresh = [r[0] for r in con.execute("SELECT raw_name FROM seed.dtek_streets")]
+    if len(fresh) < 1000:  # перелік неповний — нічого не чистимо
+        log(f"У довіднику лише {len(fresh)} вулиць — чистку пропущено")
+        return
+    keep = set(fresh)
+    by_sig: dict[tuple, list[str]] = {}
+    for name in fresh:
+        by_sig.setdefault(street_sig(name), []).append(name)
+    gone = [(sid, name) for sid, name in con.execute("SELECT id, raw_name FROM main.dtek_streets") if name not in keep]
+    moved, stuck = [], []
+    with con:
+        for sid, name in gone:
+            twins = by_sig.get(street_sig(name), [])
+            users = [r[0] for r in con.execute("SELECT id FROM users WHERE street=?", (name,))]
+            if users and len(twins) == 1:
+                con.execute("UPDATE users SET street=? WHERE street=?", (twins[0], name))
+                moved.append(f"{name} -> {twins[0]} ({len(users)})")
+            elif users:
+                stuck.append(f"{name} ({len(users)})")
+            con.execute("DELETE FROM main.dtek_houses WHERE street_id=?", (sid,))
+            con.execute("DELETE FROM main.dtek_streets WHERE id=?", (sid,))
+            con.execute("DELETE FROM site_houses WHERE street=?", (name,))
+    log(f"Прибрано вулиць, яких немає на сайті ДТЕК: {len(gone)}" + (": " + ", ".join(n for _, n in gone) if gone else ""))
+    if moved:
+        log("Адреси людей перенесено: " + "; ".join(moved))
+    if stuck:
+        log("Адреси людей на вулицях без пари (лишились як є): " + "; ".join(stuck))
 
 
 async def _init(path: str):
@@ -190,6 +231,7 @@ def main():
     ap.add_argument("--refresh", action="store_true", help="переопитати всі вулиці заново")
     ap.add_argument("--by-letters", action="store_true", help="перелік вулиць запитами по кожній літері")
     ap.add_argument("--import-from", metavar="SEED_DB", help="влити готовий довідник у --db-path (на сервері)")
+    ap.add_argument("--prune", action="store_true", help="з --import-from: прибрати вулиці, яких уже немає на сайті ДТЕК")
     args = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -197,7 +239,7 @@ def main():
         if not Path(args.import_from).exists():
             sys.exit(f"Немає файлу {args.import_from}")
         asyncio.run(_init(args.db_path))
-        import_from(args.import_from, args.db_path)
+        import_from(args.import_from, args.db_path, args.prune)
         return
     if sys.platform == "win32":  # curl_cffi на Windows хоче selector-цикл
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())

@@ -284,7 +284,8 @@ class CityEmergencyTests(DbTestCase):
         async def fetch(provider, *, today):
             return {"today": providers.DaySchedule({"1.2": [Slot(13.75, 16)]}, "dtek"), "tomorrow": providers.DaySchedule()}
 
-        await db.kv_set("sched_init", "1")
+        yesterday = (datetime.now(providers.TZ).date() - timedelta(days=1)).isoformat()
+        await db.save_snapshots("dtek-site", yesterday, [("3.1", "old", "[]")])  # бот уже працював
         await db.set_emergency("dtek", {"since": int(time.time()), "text": "", "source": "oua"})
         with patch.object(providers, "get_schedule_days", fetch), patch.object(notifier, "now_h", return_value=13.5):
             await notifier.tick(self.bot)
@@ -349,7 +350,8 @@ class ScheduleScreenTests(DbTestCase):
             return {"today": providers.DaySchedule({"3.1": [Slot(18, 20)]}, "dtek"),
                     "tomorrow": providers.DaySchedule({"3.1": [Slot(8, 10)]}, "dtek")}
 
-        await db.kv_set("sched_init", "1")
+        yesterday = (datetime.now(providers.TZ).date() - timedelta(days=1)).isoformat()
+        await db.save_snapshots("dtek-site", yesterday, [("3.1", "old", "[]")])  # бот уже працював
         await db.set_emergency("dtek", {"since": int(time.time()), "text": "", "source": "oua"})
         with patch.object(providers, "get_schedule_days", fetch), patch.object(notifier, "now_h", return_value=13.5):
             await notifier.tick(self.bot)
