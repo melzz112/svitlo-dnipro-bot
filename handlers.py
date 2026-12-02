@@ -296,14 +296,14 @@ async def now(cb: CallbackQuery):
     u = await db.get_user(cb.from_user.id)
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
-        text = f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u)}"
+        text = f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
         await edit(cb, text, kb.now_kb())
         return
     if not (u := await _need_group(cb)):
         return
     clock = datetime.now(TZ).strftime("%H:%M")
     text = f"⚡ <b>{_pname(u)} · група {u['grp']}</b> · {clock}\n\n"
-    if house := await house_block(u):  # найточніше — що сайт ДТЕК каже саме про твій будинок
+    if house := await house_block(u, ask=True):  # найточніше — що сайт ДТЕК каже саме про твій будинок
         text += f"{house}\n\n<b>Група {u['grp']}</b>\n"
     text += await verdict(u["grp"], _prov(u))
     await edit(cb, text, kb.now_kb(await _outages_count(u)))
@@ -712,7 +712,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
                 if await dtek_site.site_blocked() else
                 "ℹ️ Чи є зараз світло в будинку — перевіряю на сайті ДТЕК, за хвилину буде в «⚡ Зараз».")
         if not await dtek_site.site_blocked():
-            dtek_site.poll_soon()  # не чекаємо планової перевірки (5–10 хв)
+            dtek_site.poll_soon(res.street)  # не чекаємо планової перевірки (5–10 хв)
             await db.kv_set("site_next_ts", str(int(time.time()) + 30))
         await m.answer(
             f"✅ <b>Знайшов!</b>\n🏠 {escape(res.street)}, {escape(h.num)}\n{grp_line}\n{wait}\n\n"

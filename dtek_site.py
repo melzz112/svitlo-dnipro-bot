@@ -214,6 +214,14 @@ def _from_row(r: dict) -> House:
                  r["sub_type"] or "", r["start"] or "", r["end_"] or "", r["cek"] or "")
 
 
+async def site_house(street: str, num: str) -> tuple[House, int] | None:
+    """Останній стан будинку з будь-якої перевірки сайту (обхід міста чи вулиці підписників) і її час."""
+    import db
+
+    rows = await db._all("SELECT * FROM site_houses WHERE street=? AND num=?", (street, num))
+    return (_from_row(rows[0]), rows[0]["ts"]) if rows else None
+
+
 async def known_houses(fresh_sec: int = DTEK_SWEEP_FRESH_SEC) -> list[House]:
     """Усі будинки, які бачили на сайті за fresh_sec (обхід міста + вулиці підписників)."""
     import db
@@ -300,18 +308,29 @@ async def probe(streets: list[str] | None = None, pause: tuple[float, float] | N
 # ---------- адреса користувача ----------
 
 _poll_soon = False
+_urgent: list[str] = []  # вулиці, які треба перевірити позапланово (людина відкрила «Зараз», а дані старі)
 
 
-def poll_soon():
-    """Людина щойно вказала адресу — notifier перевірить сайт позапланово (не частіше раза на хвилину)."""
+def poll_soon(street: str | None = None):
+    """Людина щойно вказала адресу чи відкрила «Зараз» зі старими даними — notifier перевірить сайт
+    позапланово (не частіше раза на хвилину), лише ці вулиці, без повного заходу по всіх підписниках."""
     global _poll_soon
     _poll_soon = True
+    if street and street not in _urgent:
+        _urgent.append(street)
 
 
 def take_poll_soon() -> bool:
     global _poll_soon
     was, _poll_soon = _poll_soon, False
     return was
+
+
+def take_urgent(limit: int) -> list[str]:
+    """Вулиці для позапланової перевірки (не більше limit; решта — наступного разу)."""
+    out = _urgent[:limit]
+    del _urgent[:limit]
+    return out
 
 
 BLOCK_SEC = DTEK_BACKOFF_SEC  # сайт показав антибот — 30 хв не смикаємо його запитами людей (адреса -> довідник / «чекає»)

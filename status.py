@@ -365,22 +365,33 @@ def _streets_word(n: int) -> str:
     return "вулиці" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "вулиць"
 
 
-async def house_block(user: dict) -> str | None:
-    """Перший блок «Зараз» для того, хто вказав адресу: що сайт ДТЕК каже саме про його будинок."""
+async def house_block(user: dict, ask: bool = False) -> str | None:
+    """Перший блок «Зараз» для того, хто вказав адресу: що сайт ДТЕК каже саме про його будинок.
+    Беремо найсвіжіше: перевірку вулиць підписників чи обхід міста. ask — людина сама відкрила «Зараз»:
+    якщо дані старі, просимо позапланову перевірку її вулиці (відповідь — приблизно за хвилину)."""
+    import dtek_site
+
     if not user.get("street") or not user.get("house") or (user.get("provider") or "dtek") != "dtek":
         return None
     seen = json.loads(await db.kv_get(f"house_seen:{user['id']}") or "null")
+    if (row := await dtek_site.site_house(user["street"], user["house"])) and not row[0].cek \
+            and row[1] > (seen or {}).get("ts", 0):
+        h, ts = row  # обхід міста бачив будинок пізніше за перевірку підписників
+        seen = {"kind": h.kind, "reason": dtek_site.reason(h) if h.kind else "", "start": h.start, "end": h.end, "ts": ts}
     addr = f"{escape(user['street'])}, {escape(user['house'])}"
     now = datetime.now(TZ)
     if not seen or now.timestamp() - seen.get("ts", 0) > FRESH_SEC:
         probe = await _site_probe()
         if probe and not probe.get("ok"):  # остання перевірка справді впала
             return f"🏠 <b>{addr}</b>\n⚠️ Сайт ДТЕК зараз не відповідає — дивись нижче за групою"
+        asked = ask and not await dtek_site.site_blocked()
+        if asked:
+            dtek_site.poll_soon(user["street"])
         planned = int(await db.kv_get("site_next_ts") or 0)
         if not planned and probe and DTEK_POLL_INTERVAL_SEC:
             planned = probe["ts"] + DTEK_POLL_INTERVAL_SEC
         left = planned - now.timestamp()
-        if planned and left <= 90:
+        if asked or (planned and left <= 90):
             when = "перевіряю просто зараз — онови за хвилину"
         elif planned:
             when = f"наступна перевірка ≈ {datetime.fromtimestamp(planned, TZ):%H:%M}"

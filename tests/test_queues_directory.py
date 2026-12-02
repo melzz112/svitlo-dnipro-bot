@@ -470,15 +470,33 @@ class PollSoonTests(DbCase):
                 patch.object(notifier.providers, "set_notice"):
             await notifier.site_check(AsyncMock())
             self.assertEqual(probe.await_count, 0)  # планова перевірка ще не скоро
-            dtek_site.poll_soon()
+            dtek_site.poll_soon("вул. Березинська")
             await notifier.site_check(AsyncMock())
             self.assertEqual(probe.await_count, 1)  # людина вказала адресу — перевірили одразу
-            dtek_site.poll_soon()
+            self.assertEqual(probe.await_args.args[0], ["вул. Березинська"])  # лише її вулицю
+            dtek_site.poll_soon("вул. Березинська")
             await notifier.site_check(AsyncMock())
             self.assertEqual(probe.await_count, 1)  # але не частіше раза на хвилину
-            planned = int(await db.kv_get("site_next_ts"))
-        self.assertTrue(550 <= planned - time.time() <= 600)  # наступна — за розкладом (10 хв)
+            self.assertGreater(notifier._site_next - time.monotonic(), 450)  # планова — за розкладом, не зсунулась
         self.assertIsNotNone(await db.kv_get("house_seen:1"))
+
+    async def test_now_screen_asks_for_own_street_and_uses_city_sweep(self):
+        await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
+        await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()) - 60}))
+        await db.kv_set("house_seen:1", json.dumps({"kind": None, "ts": int(time.time()) - 3 * 3600}))
+        block = await status.house_block(await db.get_user(1), ask=True)
+        self.assertIn("перевіряю просто зараз", block)
+        self.assertTrue(dtek_site.take_poll_soon())
+        self.assertEqual(dtek_site.take_urgent(30), ["вул. Березинська"])
+        await status.house_block(await db.get_user(1))  # ранкове зведення — позапланово не смикає
+        self.assertFalse(dtek_site.take_poll_soon())
+        # обхід міста щойно бачив будинок — показуємо це, без запиту
+        await db.save_site_houses("вул. Березинська", [("43", "14.1", "emergency", "Екстренні відключення",
+                                                         "13:16 02.12.2026", "18:00 02.12.2026", "")])
+        block = await status.house_block(await db.get_user(1), ask=True)
+        self.assertIn("Екстрене відключення до <b>18:00", block)
+        self.assertIn("щойно", block)
+        self.assertFalse(dtek_site.take_poll_soon())
 
     async def test_now_screen_says_real_next_check(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")

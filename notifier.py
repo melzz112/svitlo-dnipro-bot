@@ -443,8 +443,10 @@ async def _finish_address(u: dict, street: str, h) -> str:
             "Тепер стежу за ним на сайті ДТЕК і напишу, щойно буде аварія, продовження чи світло повернеться.")
 
 
-async def subscriber_streets() -> tuple[list[str], list[dict], list[dict], dict[int, list[str]]]:
-    """Вулиці, де є підписники: адреси людей (і будинки без черги) + адреси «⏳ чекає на сайт» (першими).
+async def subscriber_streets(urgent: list[str] = (), only_urgent: bool = False
+                             ) -> tuple[list[str], list[dict], list[dict], dict[int, list[str]]]:
+    """Вулиці, де є підписники: адреси «⏳ чекає на сайт» і urgent (людина чекає відповіді) — першими,
+    далі адреси людей (і будинки без черги). only_urgent — позапланова перевірка: лише перші дві.
     -> (вулиці, люди з адресою, люди, що чекають, кандидати вулиць для тих, хто чекає)."""
     addr_users = await db.users_with_address()
     user_streets = list(dict.fromkeys(u["street"] for u in addr_users))
@@ -454,7 +456,8 @@ async def subscriber_streets() -> tuple[list[str], list[dict], list[dict], dict[
     pending = await db.users_addr_pending()
     cands = {u["id"]: await dtek_site.street_candidates(u["addr_q"].partition("|")[0]) for u in pending}
     pending_streets = [st for c in cands.values() for st in c]
-    streets = list(dict.fromkeys(pending_streets + user_streets + list(DTEK_STREETS)))
+    rest = [] if only_urgent else user_streets + list(DTEK_STREETS)
+    streets = list(dict.fromkeys(pending_streets + list(urgent) + rest))
     return streets, addr_users, pending, cands
 
 
@@ -486,15 +489,19 @@ async def site_check(bot: Bot):
     global _site_warned, _site_last
     if not DTEK_POLL_INTERVAL_SEC or SOURCE != "dtek" or CITY != "dnipro":
         return
-    if time.monotonic() < _site_next:
-        if time.monotonic() - _site_last < SOON_MIN_GAP or not dtek_site.take_poll_soon():
-            return
+    regular = time.monotonic() >= _site_next
+    if not regular and (time.monotonic() - _site_last < SOON_MIN_GAP or not dtek_site.take_poll_soon()):
+        return
     if left := dtek_http.backoff_left():
-        await _set_next(time.monotonic() + left)
+        if regular:
+            await _set_next(time.monotonic() + left)
         return
     _site_last = time.monotonic()
-    await _set_next(time.monotonic() + DTEK_POLL_INTERVAL_SEC)
-    streets, addr_users, pending, cands = await subscriber_streets()
+    if regular:
+        await _set_next(time.monotonic() + DTEK_POLL_INTERVAL_SEC)
+    # позапланова (людина вказала адресу / відкрила «Зараз» зі старими даними) — лише ці вулиці, графік заходів не чіпаємо
+    urgent = dtek_site.take_urgent(MAX_USER_STREETS)
+    streets, addr_users, pending, cands = await subscriber_streets(urgent, only_urgent=not regular)
     if not streets:
         return  # підписників з адресою немає — сайт не смикаємо зовсім
     started = time.monotonic()
@@ -521,7 +528,8 @@ async def site_check(bot: Bot):
         await asyncio.sleep(0.05)
     if n := await dtek_site.record_incidents(probe.houses):
         log.info("сайт ДТЕК: нових аварій по чергах: %d", n)
-    await _set_next(started + await poll_interval(addr_users))
+    if regular:
+        await _set_next(started + await poll_interval(addr_users))
     if time.monotonic() - _site_warned > 3600 and probe.failed:
         _site_warned = time.monotonic()
         log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))

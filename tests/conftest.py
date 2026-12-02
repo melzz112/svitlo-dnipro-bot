@@ -28,6 +28,7 @@ def _isolated(tmp_path, monkeypatch):
     import dtek_site
     import notifier
     monkeypatch.setattr(dtek_site, "_poll_soon", False)
+    monkeypatch.setattr(dtek_site, "_urgent", [])
     monkeypatch.setattr(notifier, "_site_last", -1e9)
     monkeypatch.setattr(notifier, "_rate", {})
     monkeypatch.setattr(notifier, "_skipped", {})
