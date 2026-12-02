@@ -386,6 +386,10 @@ async def house_block(user: dict) -> str | None:
             when = f"наступна перевірка ≈ {datetime.fromtimestamp(planned, TZ):%H:%M}"
         else:
             when = "перевірю найближчим часом"
+        if seen and seen.get("ts"):  # перевіряли, але давно — кажемо коли, а не «ще не перевіряв»
+            last = datetime.fromtimestamp(seen["ts"], TZ)
+            ago = f"{last:%H:%M}" if last.date() == now.date() else f"{last:%H:%M %d.%m}"
+            return f"🏠 <b>{addr}</b>\n⏳ Востаннє перевіряв на сайті ДТЕК о {ago} — {when}"
         return f"🏠 <b>{addr}</b>\n⏳ Ще не перевіряв на сайті ДТЕК — {when}"
     ago = int(now.timestamp() - seen["ts"]) // 60
     checked = f"\n<i>сайт ДТЕК · {f'{ago} хв тому' if ago else 'щойно'}</i>"

@@ -80,7 +80,7 @@ def _menu_text(u: dict) -> str:
 
 
 async def edit(cb: CallbackQuery, text: str, markup):
-    if getattr(cb.message, "photo", None):  # з картинки графіка — на текстовий екран: фото в текст не перетворити, шлемо нове
+    if _has_photo(cb):  # з картинки графіка — на текстовий екран: фото в текст не перетворити, шлемо нове
         await _replace(cb, cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True))
         return
     try:
@@ -89,6 +89,10 @@ async def edit(cb: CallbackQuery, text: str, markup):
         if "not modified" not in str(e):
             raise
     await _ack(cb)
+
+
+def _has_photo(cb: CallbackQuery) -> bool:
+    return isinstance(getattr(cb.message, "photo", None), list)  # у Telegram — список розмірів фото або None
 
 
 async def _replace(cb: CallbackQuery, send):
@@ -104,7 +108,7 @@ async def _replace(cb: CallbackQuery, send):
 async def edit_photo(cb: CallbackQuery, png: bytes, caption: str, markup):
     """Екран з картинкою (графік). Якщо картинки немає чи підпис задовгий — звичайний текст."""
     photo = BufferedInputFile(png, "grafik.png")
-    if not getattr(cb.message, "photo", None):
+    if not _has_photo(cb):
         await _replace(cb, cb.message.answer_photo(photo, caption=caption, reply_markup=markup))
         return
     try:

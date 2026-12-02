@@ -216,6 +216,21 @@ class _Msg:
 
 
 class GentlePollTests(DbCase):
+    async def test_many_streets_all_get_checked_oldest_first(self):
+        n = notifier.MAX_USER_STREETS
+        names = [f"вул. Тестова {i}" for i in range(2 * n + 5)]
+        for i, st in enumerate(names):
+            await db.set_user(100 + i, grp="1.1", provider="dtek", street=st, house="1")
+        seen: set[str] = set()
+        for _ in range(3):  # три заходи по 30 — усі 65 вулиць перевірені (раніше зсув був на 1 вулицю за 10 хв)
+            streets, addr_users, *_ = await notifier.subscriber_streets()
+            self.assertEqual(len(streets), n)
+            seen |= set(streets)
+            await notifier._mark_checked(streets, streets[:1], addr_users)  # перша не відповіла
+        self.assertEqual(seen, set(names))
+        streets, *_ = await notifier.subscriber_streets()
+        self.assertIn(names[0], streets[:3])  # те, що не відповіло, — серед перших наступного разу
+
     async def test_polls_only_subscriber_streets(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         await db.set_user(2, provider="dtek", street="вул. Робоча", house="5")  # без черги
@@ -352,6 +367,7 @@ class YasnoChangeTests(DbCase):
             await notifier.tick(bot)
             await notifier.tick(bot)
         msgs = [(call.args[0], call.args[1]) for call in bot.send_message.await_args_list]
+        msgs += [(call.args[0], call.kwargs["caption"]) for call in bot.send_photo.await_args_list]  # графік — фото
         self.assertEqual([uid for uid, _ in msgs], [1])  # лише підписник ДТЕК 14.1, один раз
         text = msgs[0][1]
         self.assertIn("графік на сьогодні змінився</b> · група <b>14.1", text)

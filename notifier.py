@@ -420,7 +420,8 @@ async def emergency_check(bot: Bot):
 
 _site_next = 0.0
 _site_warned = 0.0
-MAX_USER_STREETS = 30  # скільки вулиць підписників перевіряти за раз (решта — наступного разу, по колу)
+MAX_USER_STREETS = 30  # скільки вулиць підписників перевіряти за раз (решта — наступного разу: найдавніші першими)
+STREET_TS_KEY = "user_street_ts"  # {вулиця: коли сайт востаннє віддав по ній будинки}
 
 
 async def _finish_address(u: dict, street: str, h) -> str:
@@ -447,14 +448,23 @@ async def subscriber_streets() -> tuple[list[str], list[dict], list[dict], dict[
     -> (вулиці, люди з адресою, люди, що чекають, кандидати вулиць для тих, хто чекає)."""
     addr_users = await db.users_with_address()
     user_streets = list(dict.fromkeys(u["street"] for u in addr_users))
-    if len(user_streets) > MAX_USER_STREETS:  # по колу, щоб усі вулиці перевірялись
-        shift = int(time.time() // max(DTEK_POLL_INTERVAL_SEC, 1)) % len(user_streets)
-        user_streets = (user_streets[shift:] + user_streets[:shift])[:MAX_USER_STREETS]
+    if len(user_streets) > MAX_USER_STREETS:  # найдавніше перевірені першими — так за кілька заходів обійдемо всі
+        checked = json.loads(await db.kv_get(STREET_TS_KEY) or "{}")
+        user_streets = sorted(user_streets, key=lambda st: checked.get(st, 0))[:MAX_USER_STREETS]
     pending = await db.users_addr_pending()
     cands = {u["id"]: await dtek_site.street_candidates(u["addr_q"].partition("|")[0]) for u in pending}
     pending_streets = [st for c in cands.values() for st in c]
     streets = list(dict.fromkeys(pending_streets + user_streets + list(DTEK_STREETS)))
     return streets, addr_users, pending, cands
+
+
+async def _mark_checked(streets: list[str], failed: list[str], addr_users: list[dict]):
+    """Час перевірки вулиць підписників: що не відповіло — лишається «давнім» і піде першим наступного разу."""
+    keep = {u["street"] for u in addr_users}
+    checked = {st: ts for st, ts in json.loads(await db.kv_get(STREET_TS_KEY) or "{}").items() if st in keep}
+    now = int(time.time())
+    checked.update({st: now for st in streets if st in keep and st not in failed})
+    await db.kv_set(STREET_TS_KEY, json.dumps(checked, ensure_ascii=False))
 
 
 SOON_MIN_GAP = 60  # позапланова перевірка (людина вказала адресу) — не частіше раза на хвилину
@@ -497,6 +507,7 @@ async def site_check(bot: Bot):
         await db.kv_set("site_probe", json.dumps({"ok": False, "ts": int(time.time()), "err": str(e)[:80]}, ensure_ascii=False))
         return
     await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()), "houses": len(probe.houses)}))
+    await _mark_checked(streets, probe.failed, addr_users)
     await health.mark("dtek", True)
     if probe.page_fetched:  # сторінку тягнули (раз на ~20 хв) — заодно свіже вікно «Шановні клієнти!»
         providers.set_notice("dtek", probe.attention)

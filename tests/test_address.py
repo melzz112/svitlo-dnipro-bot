@@ -285,7 +285,7 @@ class HouseWatchTests(DbCase):
         await db.kv_set("house_seen:1", json.dumps({"kind": None, "ts": int(time.time()) - 3600}))
         await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()) - 10 * 60}))
         block = await status.house_block(await db.get_user(1))
-        self.assertIn("Ще не перевіряв", block)  # сайт працює — просто ще не дійшла черга
+        self.assertIn("Востаннє перевіряв на сайті ДТЕК о", block)  # сайт працює — просто ще не дійшла черга
         self.assertNotIn("не відповідає", block)
         await db.kv_set("site_probe", json.dumps({"ok": False, "ts": int(time.time())}))
         self.assertIn("не відповідає", await status.house_block(await db.get_user(1)))
