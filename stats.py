@@ -78,6 +78,20 @@ async def build() -> str:
             f"{src.get(r['src'], r['src'])} {r['provider']} {r['kind']} — {r['n']}" for r in alerts))
     lines.append(f"Звітів «є/нема» кнопками: {reports}")
 
+    import insights
+
+    acc = await insights.accuracy()
+    lines += ["", "🎯 <b>Точність (звірка з датчиками, 7 днів)</b>"]
+    if acc["n"]:
+        lines.append(f"{acc['pct']}% з {acc['n']} порівнянь · казали «є», а не було: {acc['miss_on']} · "
+                     f"казали «нема», а було: {acc['miss_off']}")
+        if acc["worst"]:
+            lines.append("Найгірше: " + ", ".join(f"{g} — {p}%" for g, p in acc["worst"]))
+    else:
+        lines.append("Ще немає порівнянь")
+    hist = await _one("SELECT COUNT(*) n FROM outage_log WHERE end_ts>=?", (int(time.time()) - 30 * 86400,))
+    lines.append(f"Завершених відключень в історії (місяць): {hist or 0}")
+
     lines += ["", "🔌 <b>Джерела</b>"]
     probe = json.loads(await db.kv_get("site_probe") or "null")
     if probe:

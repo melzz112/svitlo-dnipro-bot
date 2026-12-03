@@ -238,7 +238,7 @@ class HouseWatchTests(DbCase):
     async def test_off_extended_and_back(self):
         em = lambda end: house(EMERGENCY, "13:16 20.11.2026", end)  # noqa: E731
         out = await self.run_probe(em("18:05 20.11.2026"))
-        self.assertEqual([uid for uid, _ in out], [1])
+        self.assertEqual([x[0] for x in out], [1])
         self.assertIn("У твоєму будинку зараз немає світла", out[0][1])
         self.assertIn("просп. Дмитра Яворницького, 3", out[0][1])
         self.assertIn("екстрене відключення", out[0][1])
@@ -246,14 +246,18 @@ class HouseWatchTests(DbCase):
         self.assertEqual(await self.run_probe(em("18:05 20.11.2026")), [])  # без змін — тиша
         self.assertEqual(await self.run_probe(em("18:20 20.11.2026")), [])  # +15 хв — не новина
         self.assertEqual(await self.run_probe(em("19:00 20.11.2026")), [])  # +55 хв від показаного — ще ні
+        self.assertEqual(out[0][2], "off")  # нове відключення — нове повідомлення
         out = await self.run_probe(em("19:10 20.11.2026"))  # дрібні зсуви склались у +65 хв — пуш
         self.assertIn("продовжено", out[0][1])
+        self.assertEqual(out[0][2], "upd")  # те саме відключення — правимо повідомлення
+        self.assertIn("продовжили: 18:05 20.11 → 19:10 20.11", out[0][1])
         self.assertNotIn("раз)", out[0][1])
         out = await self.run_probe(em("20:30 20.11.2026"))
         self.assertIn("продовжено (вже 2-й раз)", out[0][1])
         self.assertEqual(await self.run_probe(None), [])  # перший раз «світло є» — ще чекаємо (сайт блимає)
         out = await self.run_probe(None)
         self.assertIn("світло мало з'явитися", out[0][1])
+        self.assertEqual(out[0][2], "on")
         self.assertEqual(await self.run_probe(None), [])
 
     async def test_cek_house_is_not_watched(self):

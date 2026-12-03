@@ -67,6 +67,18 @@ CREATE TABLE IF NOT EXISTS group_incidents(
 );
 CREATE UNIQUE INDEX IF NOT EXISTS group_incidents_key ON group_incidents(operator, group_name, reason, end_time);
 -- останній графік YASNO по кожній черзі (ДТЕК і ЦЕК): з ним порівнюємо свіжий, щоб пушити зміни
+-- завершені відключення з сайту ДТЕК (обхід міста бачить «нема світла», потім «є»): для «зазвичай дають за ~2 год»
+CREATE TABLE IF NOT EXISTS outage_log(
+    street TEXT NOT NULL, grp TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',
+    start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL, planned_end_ts INTEGER, houses INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(street, kind, start_ts)
+);
+CREATE INDEX IF NOT EXISTS outage_log_end ON outage_log(end_ts);
+-- самоперевірка: що бот казав про групу і що бачили датчики Світлобота в той самий момент
+CREATE TABLE IF NOT EXISTS accuracy(
+    ts INTEGER NOT NULL, provider TEXT NOT NULL, grp TEXT NOT NULL, said TEXT NOT NULL, truth TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS accuracy_ts ON accuracy(ts);
 CREATE TABLE IF NOT EXISTS schedule_snapshots(
     operator TEXT NOT NULL,
     day TEXT NOT NULL,
@@ -95,6 +107,7 @@ MIGRATIONS = [
     ("users", "addr_q", "''"),
     ("users", "quiet", "0"),  # тихі години вночі: лише пуші про аварію в самому будинку
     ("users", "src", "''"),  # звідки прийшла нова людина: параметр /start (t.me/bot?start=ads) — для оцінки реклами
+    ("users", "mute", "''"),  # які сповіщення людина вимкнула: sched,warn,group,house,off,on (через кому)
     ("users", "digest", "0"),  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
 ]
 

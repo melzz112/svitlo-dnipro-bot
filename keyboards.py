@@ -94,7 +94,7 @@ def house_reply_kb(nums: list[str]) -> ReplyKeyboardMarkup:
 
 
 class Toggle(CallbackData, prefix="tgl"):
-    what: str  # quiet | digest
+    what: str  # quiet | digest | m_<вид сповіщення> (sched, warn, group, house, off, on)
 
 
 class Notify(CallbackData, prefix="ntf"):
@@ -183,6 +183,30 @@ def report_kb():
     return b.as_markup()
 
 
+# (код, текст кнопки) — вид сповіщення, який людина може вимкнути (users.mute)
+NOTIF_TOPICS = [
+    ("house", "🏠 Мій будинок (сайт ДТЕК)"),
+    ("group", "👥 Аварії, датчики й чати по групі"),
+    ("sched", "📅 Графік з'явився / змінився"),
+    ("warn", "⏰ Нагадування перед відключенням"),
+]
+NOTIF_DIRS = [("off", "🕯 Коли вимикають"), ("on", "💡 Коли дають світло")]
+
+
+def notif_kb(user: dict):
+    mute = set(filter(None, (user.get("mute") or "").split(",")))
+    b = InlineKeyboardBuilder()
+    for code, label in NOTIF_TOPICS:
+        if code == "house" and not (user.get("street") and user.get("house")):
+            continue  # без адреси пушів по будинку немає
+        b.button(text=f"{'🔕' if code in mute else '✅'} {label}", callback_data=Toggle(what=f"m_{code}"))
+    for code, label in NOTIF_DIRS:
+        b.button(text=f"{'🔕' if code in mute else '✅'} {label}", callback_data=Toggle(what=f"m_{code}"))
+    b.button(text="⬅️ Налаштування", callback_data=Nav(to="settings"))
+    b.adjust(1)
+    return b.as_markup()
+
+
 def settings_kb(user: dict):
     b = InlineKeyboardBuilder()
     prov = "ЦЕК" if user.get("provider") == "cek" else "ДТЕК"
@@ -201,7 +225,8 @@ def settings_kb(user: dict):
              callback_data=Toggle(what="quiet"))
     b.button(text=f"☀️ Зведення о {DIGEST_HOUR:02d}:00: {'увімк' if user.get('digest') else 'вимк'}",
              callback_data=Toggle(what="digest"))
-    rows = [1, 1, 4, 1, 1]
+    b.button(text="🎛 Які сповіщення надсилати", callback_data=Nav(to="notif"))
+    rows = [1, 1, 4, 1, 1, 1]
     if user.get("street") and user.get("house"):
         b.button(text=f"📍 {user['street']}, {user['house']}"[:60], callback_data=Nav(to="addr"))
         b.button(text="🗑 Видалити адресу", callback_data=Nav(to="addr_del"))

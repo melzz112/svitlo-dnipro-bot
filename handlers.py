@@ -20,6 +20,7 @@ import directory_refresh
 import dtek_http
 import dtek_site
 import groups as G
+import insights
 import keyboards as kb
 import stats
 from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
@@ -306,6 +307,8 @@ async def now(cb: CallbackQuery):
     if house := await house_block(u, ask=True):  # найточніше — що сайт ДТЕК каже саме про твій будинок
         text += f"{house}\n\n<b>Група {u['grp']}</b>\n"
     text += await verdict(u["grp"], _prov(u))
+    if acc := await insights.accuracy_line():
+        text += f"\n\n{acc}"
     await edit(cb, text, kb.now_kb(await _outages_count(u)))
 
 
@@ -432,6 +435,36 @@ async def toggle(cb: CallbackQuery, callback_data: kb.Toggle):
     u = await db.get_user(cb.from_user.id)
     await db.set_user(cb.from_user.id, **{callback_data.what: 0 if u.get(callback_data.what) else 1})
     await edit(cb, SETTINGS_TEXT, kb.settings_kb(await db.get_user(cb.from_user.id)))
+
+
+NOTIF_TEXT = (
+    "🎛 <b>Які сповіщення надсилати</b>\n\n"
+    "Натисни, щоб вимкнути або ввімкнути. Наприклад, вимкни «🕯 Коли вимикають» — і бот писатиме лише, "
+    "коли світло дали.\n\n"
+    "<i>Відключення, продовження й «дали» — одним повідомленням, яке оновлюється без зайвого звуку.</i>"
+)
+
+
+@router.callback_query(kb.Nav.filter(F.to == "notif"))
+async def notif(cb: CallbackQuery):
+    await edit(cb, NOTIF_TEXT, kb.notif_kb(await db.get_user(cb.from_user.id)))
+
+
+@router.callback_query(kb.Toggle.filter(F.what.startswith("m_")))
+async def toggle_mute(cb: CallbackQuery, callback_data: kb.Toggle):
+    code = callback_data.what[2:]
+    known = {c for c, _ in kb.NOTIF_TOPICS + kb.NOTIF_DIRS}
+    if code not in known:
+        await _ack(cb)
+        return
+    u = await db.get_user(cb.from_user.id)
+    mute = set(filter(None, (u.get("mute") or "").split(","))) & known
+    mute ^= {code}
+    if {"off", "on"} <= mute:  # і «вимикають», і «дають» вимкнено — це просто «сповіщення вимк»
+        mute.discard("off" if code == "on" else "on")
+        await cb.answer("Хоч щось лишимо: щоб вимкнути все — «🔕 Сповіщення: вимк» у налаштуваннях", show_alert=True)
+    await db.set_user(cb.from_user.id, mute=",".join(sorted(mute)))
+    await edit(cb, NOTIF_TEXT, kb.notif_kb(await db.get_user(cb.from_user.id)))
 
 
 # ---------- адреса: геопозиція або текст -> будинок на сайті ДТЕК -> група і точні пуші ----------

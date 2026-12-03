@@ -175,7 +175,7 @@ class DirectoryTests(DbCase):
         off = dtek_house(None, EMERGENCY, f"13:16 {TOMORROW}", f"18:00 {TOMORROW}")
         houses = dtek_site.parse_houses("вул. Березинська", {"data": {"45": off}})
         out = await dtek_site.apply_users(dtek_site.Probe(houses), await db.users_with_address())
-        self.assertEqual([uid for uid, _ in out], [1])
+        self.assertEqual([x[0] for x in out], [1])
         self.assertIn("немає світла", out[0][1])
 
     async def test_migrates_old_house_cache(self):
@@ -280,7 +280,7 @@ class IncidentTests(DbCase):
                                                                   "9": dtek_house("15.1", acc, f"13:30 {TOMORROW}", end)}})
         # жителю будинку — особистий пуш
         personal = await dtek_site.apply_users(dtek_site.Probe(b), await db.users_with_address())
-        self.assertEqual([uid for uid, _ in personal], [5])
+        self.assertEqual([x[0] for x in personal], [5])
         self.assertEqual(await dtek_site.record_incidents(b + k), 2)  # (14.1, …) і (15.1, …)
         self.assertEqual(await dtek_site.record_incidents(k), 0)  # сусідня вулиця з тим самим — не новий
         await notifier.send_incidents(self.bot)

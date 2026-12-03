@@ -6,6 +6,7 @@
 які люди написали вже після початку відключення.
 """
 import json
+import logging
 import re
 import time
 from datetime import datetime, timedelta
@@ -16,6 +17,8 @@ import svitlobot
 from config import DTEK_POLL_INTERVAL_SEC, TZ
 from providers import get_schedule
 from render import hm, now_h
+
+log = logging.getLogger(__name__)
 
 NO_OUTAGE_WINDOW = 3 * 3600  # якщо офіційно відключення немає — дивимось останні 3 год
 MAX_WINDOW = 12 * 3600
@@ -412,9 +415,22 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
     elif seen.get("kind"):
         reason = seen.get("reason") or "відключення"
         state = f"🔴 {reason[:1].upper()}{reason[1:]}{until}"
+        if fc := await _forecast(seen, user):
+            state += f"\n{fc}"
     else:  # лише про сам будинок: що діється по групі — один раз, нижче
         state = "✅ Відключень немає"
     return f"🏠 <b>{addr}</b>\n{state}{hours}{checked}"
+
+
+async def _forecast(seen: dict, user: dict) -> str | None:
+    import insights
+
+    try:
+        return await insights.forecast(seen.get("kind"), user.get("street") or "", user.get("grp") or "",
+                                       seen.get("start"), seen.get("end"))
+    except Exception:  # прогноз — не привід зламати «Зараз»
+        log.exception("прогноз")
+        return None
 
 
 def _dur(sec: int) -> str:

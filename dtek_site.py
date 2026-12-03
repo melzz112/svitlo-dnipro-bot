@@ -233,7 +233,12 @@ async def _cache_houses(street: str, houses: list[House]):
 async def remember(street: str, houses: list[House]):
     """Стан будинків вулиці -> site_houses (з нього «Зараз» рахує всю групу, а не лише вулиці підписників)."""
     import db
+    import insights
 
+    try:
+        await insights.record_ended(street, houses)
+    except Exception as e:  # історія — не привід зламати перевірку
+        log.warning("історія відключень %s: %r", street, e)
     try:
         await db.save_site_houses(street, [(h.num, ",".join(h.groups), h.kind or "", h.sub_type, h.start, h.end, h.cek)
                                            for h in houses])
@@ -471,11 +476,15 @@ def reason(h: House) -> str:
     return REASON_SHORT.get(h.kind or "", (h.sub_type or "відключення")[:80])
 
 
-def _house_off_text(street: str, num: str, h: House, head: str) -> str:
+def _house_off_text(street: str, num: str, h: House, head: str, hist: list[str] = (), forecast: str | None = None) -> str:
     lines = [f"🏠 <b>{head}</b>", f"{street}, {num}", f"⚡ {reason(h)}"]
     if h.end:
         since = f"з {short_dt(h.start).split(' ')[0]}, " if h.start else ""
         lines.append(f"⏱ {since}орієнтовно до <b>{short_dt(h.end)}</b>")
+    if forecast:
+        lines.append(forecast)
+    if hist:
+        lines.append("🔄 " + "\n🔄 ".join(hist))
     lines.append("<i>За даними сайту ДТЕК (перевірка адреси)</i>")
     return "\n".join(lines)
 
@@ -499,9 +508,12 @@ def resolve_pending(probe_: Probe, pending: list[dict], cands: dict[int, list[st
     return out
 
 
-async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str]]:
-    """Будинки користувачів, які вказали адресу -> особисті пуші [(user_id, текст)] + стан для «Зараз».
+async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, str]]:
+    """Будинки користувачів, які вказали адресу -> особисті пуші [(user_id, текст, вид)] + стан для «Зараз».
+    Вид: off — нове відключення (нове повідомлення), upd — продовжили / скоротили (правимо те саме повідомлення,
+    з історією змін), on — світло з'явилося, info — інше (переніс у групу).
     «Світло є» після відключення — лише після END_MISSES перевірок поспіль (сайт інколи блимає)."""
+    import insights
     import db
     from address import find_house
 
@@ -527,26 +539,38 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str]]
             await db.set_user(u["id"], grp=h.groups[0])
             was = f"було {u['grp']}" if u.get("grp") else "раніше черги не було"
             out.append((u["id"], f"ℹ️ За даними ДТЕК твій будинок ({street}, {num}) тепер у групі <b>{h.groups[0]}</b> "
-                                 f"({was}). Я оновив групу в налаштуваннях."))
+                                 f"({was}). Я оновив групу в налаштуваннях.", "info"))
         prev = json.loads(await db.kv_get(f"house:{u['id']}") or "null")
         if off:
             await log_outage(u["id"], True, h.start)
             # порівнюємо з часом, який людина бачила в останньому пуші: дрібні зсуви по 20 хв не губляться
             told, ext = (prev.get("told") or prev.get("end"), prev.get("ext", 0)) if prev else (None, 0)
+            hist = list(prev.get("hist", [])) if prev else []
+            clock = datetime.now(TZ).strftime("%H:%M")
+            mode = "upd"
             if not prev:
-                head, told = "У твоєму будинку зараз немає світла", h.end
+                head, told, mode = "У твоєму будинку зараз немає світла", h.end, "off"
             elif h.end and told and _shift_min(h.end, told) >= SHIFT_MIN:
                 ext += 1
                 head = "Відключення у твоєму будинку продовжено" + (f" (вже {ext}-й раз)" if ext >= 2 else "")
+                hist.append(f"{clock} продовжили: {short_dt(told)} → {short_dt(h.end)}")
                 told = h.end
             elif h.end and told and _shift_min(h.end, told) <= -SHIFT_MIN:
-                head, told = "Відключення у твоєму будинку скорочено", h.end
+                head = "Відключення у твоєму будинку скорочено"
+                hist.append(f"{clock} скоротили: {short_dt(told)} → {short_dt(h.end)}")
+                told = h.end
             else:
                 head = None
             if head and u.get("notify_on", 1):
-                out.append((u["id"], _house_off_text(street, num, h, head)))
+                try:
+                    fc = await insights.forecast(h.kind, street, (h.groups or [u.get("grp") or ""])[0], h.start, h.end)
+                except Exception as e:  # прогноз — не привід не сказати про відключення
+                    log.warning("прогноз %s: %r", street, e)
+                    fc = None
+                out.append((u["id"], _house_off_text(street, num, h, head, hist, fc), mode))
             await db.kv_set(f"house:{u['id']}", json.dumps(
-                {"start": h.start, "end": h.end, "told": told, "ext": ext, "miss": 0}))
+                {"start": h.start, "end": h.end, "told": told, "ext": ext, "miss": 0, "hist": hist[-5:]},
+                ensure_ascii=False))
             continue
         if not prev:
             continue
@@ -558,7 +582,8 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str]]
         await log_outage(u["id"], False)
         if u.get("notify_on", 1):
             out.append((u["id"], f"✅ <b>У твоєму будинку світло мало з'явитися</b>\n{street}, {num}\n"
-                                 "<i>За даними сайту ДТЕК. Якщо світла ще немає — натисни «🙋 У мене є / нема світла».</i>"))
+                                 "<i>За даними сайту ДТЕК. Якщо світла ще немає — натисни «🙋 У мене є / нема світла».</i>",
+                        "on"))
     return out
 
 
