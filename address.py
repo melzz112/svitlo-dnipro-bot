@@ -127,7 +127,31 @@ def street_matches(query: str, streets: list[str], limit: int = 8) -> list[str]:
     exact, contains, fuzzy = _buckets(query, streets)
     ordered = [s for b in (exact, contains, fuzzy) for s in b if q_type and street_type(s) == q_type]
     ordered += [s for b in (exact, contains, fuzzy) for s in b]
+    # ДТЕК часом має ту саму вулицю двічі з різним закінченням («Сарми-Соколовського» з 1 будинком і
+    # «Сарма-Соколовського» з сотнею): такі — після точних, пошук будинку візьме ту, де будинок є
+    ordered += [s for s in streets if s not in ordered and _ending_variant(query, s)]
     return list(dict.fromkeys(ordered))[:limit]
+
+
+def _words(name: str) -> list[str]:
+    return [w for w in re.split(r"[\s-]+", _skel(street_core(name))) if w]
+
+
+def _ending_variant(a: str, b: str) -> bool:
+    """Ті самі слова, що відрізняються лише останніми 1–2 літерами: «Сарми Соколовського» ~ «Сарма-Соколовського».
+    «Титова» і «Тилова» — ні (різниця всередині слова)."""
+    wa, wb = _words(a), _words(b)
+    if not wa or len(wa) != len(wb):
+        return False
+    diff = 0
+    for x, y in zip(wa, wb):
+        if x == y:
+            continue
+        common = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+        if min(len(x), len(y)) < 4 or common < max(len(x), len(y)) - 2:
+            return False
+        diff += 1
+    return 0 < diff <= 1
 
 
 def match_street(query: str, streets: list[str]) -> str | None:

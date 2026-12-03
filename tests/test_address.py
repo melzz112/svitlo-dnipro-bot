@@ -579,3 +579,18 @@ class DialogTests(DbCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EndingVariantTests(DbCase):
+    async def test_house_found_on_twin_street_with_other_ending(self):
+        await db.upsert_streets(["вул. Сарми-Соколовського", "вул. Сарма-Соколовського", "вул. Титова", "вул. Тилова"])
+        await db.save_houses("вул. Сарми-Соколовського", [("1", ["13.1"], "")])
+        await db.save_houses("вул. Сарма-Соколовського", [("88", ["13.1"], ""), ("89", ["13.1"], "")])
+        await db.save_houses("вул. Титова", [("1", ["2.1"], "")])
+        await db.save_houses("вул. Тилова", [("5", ["3.1"], "")])
+        res = await dtek_site.lookup_cached("Сарми Соколовського", "88")
+        self.assertEqual((res.street, res.house.num), ("вул. Сарма-Соколовського", "88"))
+        res = await dtek_site.lookup_cached("Сарми-Соколовського", "1")  # точна назва, де будинок є, — першою
+        self.assertEqual(res.street, "вул. Сарми-Соколовського")
+        res = await dtek_site.lookup_cached("Титова", "5")  # різниця всередині слова — не та сама вулиця
+        self.assertEqual((res.street, res.house), ("вул. Титова", None))
