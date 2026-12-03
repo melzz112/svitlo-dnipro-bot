@@ -14,11 +14,13 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 import socket
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 from curl_cffi import CurlError, CurlOpt
@@ -34,10 +36,14 @@ from config import (
     SVITLOBOT_MIN_SENSORS,
     SVITLOBOT_OFF_THRESHOLD,
     SVITLOBOT_ON_THRESHOLD,
+    SVITLOBOT_PAGE_URL,
     SVITLOBOT_POLL_INTERVAL,
     SVITLOBOT_PROXY,
     SVITLOBOT_REGION,
+    SVITLOBOT_SITEKEY,
+    SVITLOBOT_SOLVER_URL,
     SVITLOBOT_TOKEN_URL,
+    SVITLOBOT_TURNSTILE_JS_URL,
 )
 
 log = logging.getLogger(__name__)
@@ -59,12 +65,15 @@ HEADERS = {
     "Accept-Language": "uk-UA,uk;q=0.9,ru;q=0.8,en-US;q=0.7,en;q=0.6",
 }
 TIMEOUT = aiohttp.ClientTimeout(total=20, connect=10)
+SOLVER_TIMEOUT = aiohttp.ClientTimeout(total=45, connect=10)
 
 # «Група 1.2», «черга 3.1», «гр. 6.2»; якщо підпису немає — просто «1.2» (лише з відомих груп 1.1…6.2)
 _GROUP_LABELED = re.compile(r"(?:груп\w*|черг\w*|гр\.?)\s*№?\s*(\d+\.\d+)", re.I)
 _GROUP_BARE = re.compile(r"(?<![\d.])(\d+\.\d+)(?![\d.])")
 _CEK = re.compile(r"ц[еэ]к", re.I)
 _DTEK = re.compile(r"дт[еэ]к", re.I)
+_SITEKEY_RE = re.compile(r"0x4[A-Za-z0-9_-]{15,}")
+_sitekey_cache: str = ""
 
 
 class SourceError(Exception):
@@ -280,6 +289,19 @@ def decide(
 
 
 # --- мережа ---
+def _sticky_proxy(proxy: str) -> str:
+    """DataImpulse: додаємо __sid.<hex> до логіна з __cr.*, щоб солвер і запит до API йшли з одного IP."""
+    if not proxy or "dataimpulse.com" not in proxy:
+        return proxy
+    parts = urlsplit(proxy)
+    if not parts.username or "__cr." not in parts.username or "__sid." in parts.username:
+        return proxy
+    new_user = f"{parts.username}__sid.{secrets.token_hex(4)}"
+    auth = f"{new_user}:{parts.password}" if parts.password is not None else new_user
+    hostport = f"{parts.hostname}:{parts.port}" if parts.port else (parts.hostname or "")
+    return urlunsplit((parts.scheme, f"{auth}@{hostport}", parts.path, parts.query, parts.fragment))
+
+
 def _check_status(status: int, retry_after: str = "") -> None:
     if status == 429:
         raise SourceError("429 Too Many Requests", float(retry_after) if retry_after.isdigit() else None, status=429)
@@ -335,20 +357,64 @@ def _connector() -> aiohttp.TCPConnector | None:
     return aiohttp.TCPConnector(family=socket.AF_INET6) if SVITLOBOT_FORCE_IPV6 else None
 
 
-def _session(headers: dict) -> aiohttp.ClientSession:
-    return aiohttp.ClientSession(timeout=TIMEOUT, headers=headers, connector=_connector())
+def _session(headers: dict, timeout: aiohttp.ClientTimeout = TIMEOUT) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(timeout=timeout, headers=headers, connector=_connector())
 
 
-def _cffi_session(headers: dict) -> AsyncSession:
+def _cffi_session(headers: dict, proxy: str | None = None) -> AsyncSession:
     """Сесія curl_cffi з відбитком Chrome. User-Agent дає сам impersonate (свій — розійшовся б з відбитком TLS).
     SVITLOBOT_PROXY -> proxy=…; SVITLOBOT_FORCE_IPV6 -> лише IPv6."""
+    use_proxy = SVITLOBOT_PROXY if proxy is None else proxy
     kw: dict = {"impersonate": "chrome", "headers": {k: v for k, v in headers.items() if k != "User-Agent"},
                 "timeout": TIMEOUT.total}
-    if SVITLOBOT_PROXY:
-        kw["proxy"] = SVITLOBOT_PROXY
+    if use_proxy:
+        kw["proxy"] = use_proxy
     if SVITLOBOT_FORCE_IPV6:
         kw["curl_options"] = {CurlOpt.IPRESOLVE: 2}  # CURL_IPRESOLVE_V6
     return AsyncSession(**kw)
+
+
+async def _get_sitekey(proxy: str) -> str:
+    """Повертає SVITLOBOT_SITEKEY з конфігу або автоматично витягує його з map-turnstile.js."""
+    global _sitekey_cache
+    if SVITLOBOT_SITEKEY:
+        return SVITLOBOT_SITEKEY
+    if _sitekey_cache:
+        return _sitekey_cache
+    if not SVITLOBOT_TURNSTILE_JS_URL:
+        raise SourceError("не задано SVITLOBOT_SITEKEY")
+    async with _cffi_session(HEADERS, proxy=proxy) as s:
+        js = await _cffi_get(s, SVITLOBOT_TURNSTILE_JS_URL)
+    m = _SITEKEY_RE.search(js)
+    if not m:
+        raise SourceError("не вдалося знайти sitekey у map-turnstile.js")
+    _sitekey_cache = m.group(0)
+    return _sitekey_cache
+
+
+async def _solve_turnstile(proxy: str) -> str:
+    """Отримує ts-токен від локального сервісу SVITLOBOT_SOLVER_URL."""
+    sitekey = await _get_sitekey(proxy)
+    params: dict[str, str] = {"url": SVITLOBOT_PAGE_URL, "sitekey": sitekey}
+    if proxy:
+        params["proxy"] = proxy
+    async with _session(HEADERS, timeout=SOLVER_TIMEOUT) as s:
+        raw = await _get(s, SVITLOBOT_SOLVER_URL, **params)
+    body = raw.strip()
+    if body.startswith("{"):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            tok = data.get("token") or data.get("solution") or data.get("cf_turnstile_response")
+            if tok:
+                return str(tok).strip()
+            raise SourceError(f"solver: не повернув токен ({body[:120]})")
+    tok = body.strip("\"'").strip()
+    if not tok:
+        raise SourceError("solver: порожній токен")
+    return tok
 
 
 async def fetch_raw() -> str:
@@ -359,10 +425,14 @@ async def fetch_raw() -> str:
             return _check_raw(await _get(s, SVITLOBOT_API_URL), "релей")
     if not SVITLOBOT_TOKEN_URL or not SVITLOBOT_CHANNELS_URL:
         raise SourceError("не задані SVITLOBOT_TOKEN_URL / SVITLOBOT_CHANNELS_URL")
+    proxy = _sticky_proxy(SVITLOBOT_PROXY)
+    token_params: dict[str, str] = {}
+    if SVITLOBOT_SOLVER_URL:
+        token_params["ts"] = await _solve_turnstile(proxy)
     origin = _origin(SVITLOBOT_CHANNELS_URL)
     headers = {**HEADERS, "Origin": origin, "Referer": origin + "/"}
-    async with _cffi_session(headers) as s:
-        token = parse_token(await _cffi_get(s, SVITLOBOT_TOKEN_URL))
+    async with _cffi_session(headers, proxy=proxy) as s:
+        token = parse_token(await _cffi_get(s, SVITLOBOT_TOKEN_URL, **token_params))
         if not token:
             raise SourceError("порожній токен")
         return _check_raw(await _cffi_get(s, SVITLOBOT_CHANNELS_URL, t=token), "API")

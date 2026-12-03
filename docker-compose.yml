@@ -7,6 +7,16 @@ services:
       DB_PATH: /data/svitlo.db
     volumes:
       - ./data:/data
+    depends_on:
+      - turnstile-solver
+    restart: unless-stopped
+
+  turnstile-solver:
+    build: https://github.com/Theyka/Turnstile-Solver.git
+    init: true
+    shm_size: 512m
+    mem_limit: 900m
+    command: python api_solver.py --headless --browser_type camoufox
     restart: unless-stopped
 
   # Перший раз: docker compose run --rm -it userbot  (ввести номер і код)

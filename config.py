@@ -128,6 +128,11 @@ SVITLOBOT_API_URL = os.getenv("SVITLOBOT_API_URL", "").strip()
 SVITLOBOT_FORCE_IPV6 = os.getenv("SVITLOBOT_FORCE_IPV6", "false").strip().lower() in ("1", "true", "yes", "on")
 # HTTP / SOCKS5-проксі для запитів до Світлобота (http://user:pass@host:port, socks5://…). Порожньо — напряму
 SVITLOBOT_PROXY = os.getenv("SVITLOBOT_PROXY", "").strip()
+# Локальний сервіс отримання ts-токена для getMapToken (порожньо — не використовуємо)
+SVITLOBOT_SOLVER_URL = os.getenv("SVITLOBOT_SOLVER_URL", "http://turnstile-solver:5000/turnstile").strip()
+SVITLOBOT_SITEKEY = os.getenv("SVITLOBOT_SITEKEY", "").strip()
+SVITLOBOT_PAGE_URL = os.getenv("SVITLOBOT_PAGE_URL", "https://svitlobot.in.ua/maps").strip()
+SVITLOBOT_TURNSTILE_JS_URL = os.getenv("SVITLOBOT_TURNSTILE_JS_URL", "https://svitlobot.in.ua/js/map-turnstile.js").strip()
 # регіон у підписі групи точки: «Дніпро (ДТЕК) — група 5.1». «Група 1.1» без регіону — інші області
 SVITLOBOT_REGION = os.getenv("SVITLOBOT_REGION", "Дніпро")
 # лише точки цього міста (слово в адресі до «->»: «Дніпро -> Калинова 82»)
