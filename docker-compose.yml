@@ -1,4 +1,12 @@
 services:
+  turnstile-solver:
+    image: theyka/turnstile_solver:latest
+    command: ["python3", "/root/Desktop/Turnstile-Solver/api_solver.py", "--browser_type", "camoufox", "--headless", "true", "--host", "0.0.0.0", "--port", "5000"]
+    mem_limit: 900m
+    restart: unless-stopped
+    networks:
+      - internal
+
   bot:
     build: .
     init: true  # tini підбирає процеси Chromium після браузерної сесії ДТЕК (без зомбі)
@@ -8,6 +16,8 @@ services:
     volumes:
       - ./data:/data
     restart: unless-stopped
+    networks:
+      - internal
 
   # Перший раз: docker compose run --rm -it userbot  (ввести номер і код)
   # Потім:      docker compose --profile userbot up -d
@@ -23,3 +33,9 @@ services:
     volumes:
       - ./data:/data
     restart: unless-stopped
+    networks:
+      - internal
+
+networks:
+  internal:
+    internal: true

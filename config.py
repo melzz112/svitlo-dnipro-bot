@@ -115,7 +115,11 @@ DISTRICTS = {
 }
 
 # --- Світлобот: датчики світла (кожна точка — чийсь будинок) -> фактичний стан групи ---
-SVITLOBOT_ENABLED = os.getenv("SVITLOBOT_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+SVITLOBOT_ENABLED: bool = os.getenv("SVITLOBOT_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+SVITLOBOT_SITEKEY: str = os.getenv("SVITLOBOT_SITEKEY", "0x4AAAAAAGXOB1dcp2HAazro").strip()
+SVITLOBOT_TOKEN_SERVICE_URL: str = os.getenv(
+    "SVITLOBOT_TOKEN_SERVICE_URL", "http://turnstile-solver:5000/turnstile"
+).strip()
 SVITLOBOT_TOKEN_URL = os.getenv("SVITLOBOT_TOKEN_URL", "https://api.svitlobot.in.ua/website/getMapToken")
 SVITLOBOT_CHANNELS_URL = os.getenv("SVITLOBOT_CHANNELS_URL", "https://api.svitlobot.in.ua/website/getChannelsForMap")
 # штатний опит раз на 10 хв (старе SVITLOBOT_POLL_INTERVAL більше не читаємо — там лишались 120 с)
