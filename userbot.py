@@ -212,17 +212,33 @@ def _parse_svb_msg(text: str) -> str | None:
 
 async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
     global _svb_map, _svb_id_map
+    from telethon.errors import FloodWaitError
+
     _svb_map = channels
     entities = []
+    pause = 5
     for username, info in channels.items():
         try:
             ent = await client.get_entity(f"@{username}")
             await client(JoinChannelRequest(ent))
             entities.append(ent)
             _svb_id_map[ent.id] = username
+            pause = 5
+        except FloodWaitError as e:
+            wait = e.seconds + 5
+            log.warning("svitlobot join %s: flood wait %ds", username, wait)
+            await asyncio.sleep(wait)
+            try:
+                ent = await client.get_entity(f"@{username}")
+                await client(JoinChannelRequest(ent))
+                entities.append(ent)
+                _svb_id_map[ent.id] = username
+            except Exception as e2:
+                log.warning("svitlobot join %s retry: %r", username, e2)
+            pause = 10
         except Exception as e:
             log.warning("svitlobot join %s: %r", username, e)
-        await asyncio.sleep(2)
+        await asyncio.sleep(pause)
     log.info("svitlobot: підписано на %d/%d каналів", len(entities), len(channels))
     return entities
 
