@@ -4,5 +4,6 @@ ARG BASE=svitlo-dnipro-bot-base:latest
 FROM ${BASE}
 WORKDIR /app
 COPY *.py .
+COPY svitlobot_channels.json .
 COPY scripts/ scripts/
 CMD ["python", "bot.py"]
