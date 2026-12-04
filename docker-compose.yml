@@ -1,19 +1,4 @@
 services:
-  turnstile-solver:
-    image: theyka/turnstile_solver:latest
-    entrypoint: ["/bin/bash", "-c"]
-    command:
-      - |
-        cd /root/Desktop
-        [ -d Turnstile-Solver ] || git clone https://github.com/Theyka/Turnstile-Solver.git
-        cd Turnstile-Solver
-        pip3 install -q -r requirements.txt --break-system-packages
-        exec python3 api_solver.py --browser_type camoufox --headless true --host 0.0.0.0 --port 5000
-    mem_limit: 900m
-    restart: unless-stopped
-    networks:
-      - internal
-
   bot:
     build: .
     init: true  # tini підбирає процеси Chromium після браузерної сесії ДТЕК (без зомбі)

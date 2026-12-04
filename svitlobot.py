@@ -29,6 +29,7 @@ from curl_cffi.requests import AsyncSession
 import groups as G
 
 from config import (
+    TZ,
     SVITLOBOT_API_URL,
     SVITLOBOT_CHANNELS_URL,
     SVITLOBOT_CITY_FILTER,
@@ -377,16 +378,21 @@ def _cffi_session(headers: dict, proxy: str = SVITLOBOT_PROXY) -> AsyncSession:
 
 def _solver_value(body: str) -> tuple[str, str]:
     """Відповідь solver: готовий value/token або task_id для асинхронного API."""
-    body = body.strip()
+    body = body.strip().strip("\"'").strip()
+    if body in ("CAPTCHA_NOT_READY", "CAPTCHA_FAIL"):
+        return "", ""
     if not body.startswith("{"):
-        return body.strip("\"'").strip(), ""
+        return body, ""
     try:
         data = json.loads(body)
     except ValueError:
         return "", ""
     if not isinstance(data, dict):
         return "", ""
-    return str(data.get("value") or data.get("token") or data.get("t") or "").strip(), str(data.get("task_id") or "")
+    value = str(data.get("value") or data.get("token") or data.get("t") or "").strip()
+    if value in ("CAPTCHA_NOT_READY", "CAPTCHA_FAIL"):
+        value = ""
+    return value, str(data.get("task_id") or "")
 
 
 async def _fetch_turnstile(proxy: str) -> str:
@@ -435,9 +441,26 @@ async def fetch_raw() -> str:
         return _check_raw(await _cffi_get(s, SVITLOBOT_CHANNELS_URL, t=map_token), "API")
 
 
+async def fetch_tg_points() -> list[Point]:
+    """Стани датчиків Світлобота з Telegram-каналів (таблиця svitlobot_tg, заповнює userbot)."""
+    import db as _db
+
+    rows = await _db.svitlobot_tg_all()
+    if not rows:
+        raise SourceError("TG-дані: юзербот ще не передав статуси каналів")
+    return [Point(
+        id=r["channel"], status=r["status"],
+        changed=datetime.fromtimestamp(r["changed_at"], tz=TZ) if r["changed_at"] else None,
+        address="", slug=r["channel"], subscribers=0,
+        provider=r["provider"], grp=r["grp"],
+    ) for r in rows if r["status"] in (ON, OFF)]
+
+
 async def fetch_points() -> list[Point]:
-    """Точки міста з групами: спершу з довідника адрес ДТЕК (актуальна черга будинку), далі — з підпису
-    датчика чи svitlobot_groups.json (підписи бувають ще зі старої сітки 1.1–6.2)."""
+    """Точки міста з групами. Без налаштованого API/solver — з Telegram (юзербот);
+    інакше — спершу з довідника адрес ДТЕК, далі з підпису датчика чи svitlobot_groups.json."""
+    if not SVITLOBOT_API_URL and not SVITLOBOT_TOKEN_SERVICE_URL:
+        return await fetch_tg_points()
     return await resolve_points(await fetch_raw())
 
 

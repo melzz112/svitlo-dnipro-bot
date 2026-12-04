@@ -1,0 +1,418 @@
+{
+  "svitlobot_ProspektMyru51": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_ingenerna9": {
+    "provider": "cek",
+    "grp": "1.1"
+  },
+  "svitlobot_nauky24": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_slobozhanskiy19": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_The_Parus": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_DneprYantarnaya_81_2": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_zah": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_dnipro_polya129b": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_PingoftheRing": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_75": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_gogolya_st": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_kalynova100": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_grushevskogo1": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_kvitkicisik": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_Poligonna_18": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_Meysa89": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_simfer19a": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_sherbakova": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_berezanovka49D": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_alekseenko_100": {
+    "provider": "cek",
+    "grp": "3.2"
+  },
+  "svitlobot_Naberejnaperemohi108": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_kalinova_47": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_chornohirska": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_Pokrovskyi3A": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_dnipr0": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_dnipro_kozakamamaya24": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_Dnipro_Fialkoviy": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_bylvarslavu": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_zapshose16": {
+    "provider": "cek",
+    "grp": "4.2"
+  },
+  "svitlobot_Slovatska1": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_zpsh2_dp_ua": {
+    "provider": "cek",
+    "grp": "4.2"
+  },
+  "svitlobot_Inzhenerna3": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_myru18": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_robocha3_2": {
+    "provider": "cek",
+    "grp": "3.2"
+  },
+  "svitlobot_Magalevskogo_6_4": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_Sichovih19": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_doncova7": {
+    "provider": "dtek",
+    "grp": "18.1"
+  },
+  "svitlobot_irpinska4": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_Djuncharadze1": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_poly42a": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_Magalevskogo613": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_dievka2": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_Zoryanyi_1_Section_1": {
+    "provider": "cek",
+    "grp": "4.2"
+  },
+  "svitlobot_Pokrovskyi3P": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_kvitkicisik20": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_y13": {
+    "provider": "dtek",
+    "grp": "4.1"
+  },
+  "svitlobot_nagorka": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_pokrovskiy3E": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_slob135": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_SoniachnaNaberezhna": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_Irpinska4a": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_snapchik": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_Berezynska45": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_geroiv10": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_donetskeshosse136": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_pokrovskyi": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_gladkova19": {
+    "provider": "cek",
+    "grp": "3.1"
+  },
+  "svitlobot_102d": {
+    "provider": "cek",
+    "grp": "5.2"
+  },
+  "svitlobot_dteksavchenko": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_dnipro_ukr_voiniv": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_prohresyvna_6": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_Planetna3": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_osbb_dobrobut_12_60": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_krushelnytska": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_oleksy": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_prkalnyshevskogo3": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_kalynova82": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_Geroiv37": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_khmelnytskoho11a": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_jbk15dnipro": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_Vernadskogo1": {
+    "provider": "dtek",
+    "grp": "18.1"
+  },
+  "svitlobot_obraz65": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_Mandrikivska163": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_pogribniak": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_robocha": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_KvitkyTsisykSt": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_flotska": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_mavpa": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_Magalevskogo14": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_mariinska16": {
+    "provider": "dtek",
+    "grp": "18.1"
+  },
+  "svitlobot_Kalynova_11b": {
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_topolya10": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_korneychuka1": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_howmuchisthefish": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_mon10_b6": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_Berezinska34": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_polya96": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_dnipro_robocha_73": {
+    "provider": "cek",
+    "grp": "3.2"
+  },
+  "svitlobot_HeroyvRytuvalnikiv35": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_pratsi_ave_22_1": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_Shneiersona19": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_lukianenka_levka_21_a": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_nechlev": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_solnechnyi": {
+    "provider": "dtek",
+    "grp": "13.1"
+  },
+  "svitlobot_dp_yavornitskogo_78": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_Dnipro_Polia17": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_LesiUkrainky49": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_shtorm": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_makarova_1b": {
+    "provider": null,
+    "grp": null
+  },
+  "svitlobot_mikhnovskogo7": {
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_prosp_Geroyev_30": {
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "Svitlobot_kanatna128": {
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_prPola42": {
+    "provider": "dtek",
+    "grp": "3.1"
+  },
+  "svitlobot_galynimazepi77": {
+    "provider": "dtek",
+    "grp": "14.1"
+  }
+}

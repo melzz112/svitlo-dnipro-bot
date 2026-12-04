@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS schedule_snapshots(
     updated_at INTEGER NOT NULL,
     PRIMARY KEY(operator, day, group_name)
 );
+-- стан датчиків Світлобота з Telegram-каналів (пише userbot, читає svitlobot_check)
+CREATE TABLE IF NOT EXISTS svitlobot_tg(
+    channel TEXT PRIMARY KEY,
+    provider TEXT,
+    grp TEXT,
+    status TEXT NOT NULL DEFAULT '',
+    changed_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
 """
 
 # (таблиця, колонка, default) — додаються до існуючої БД
@@ -754,3 +763,20 @@ async def get_emergency(provider: str) -> dict | None:
 
 async def set_emergency(provider: str, state: dict | None):
     await kv_set(f"emerg:{provider}", json.dumps(state, ensure_ascii=False) if state else "")
+
+
+# --- svitlobot TG channels (userbot -> DB -> svitlobot_check) ---
+async def svitlobot_tg_upsert(channel: str, provider: str | None, grp: str | None,
+                               status: str, changed_at: int):
+    async with aiosqlite.connect(DB_PATH) as conn:
+        await conn.execute(
+            "INSERT INTO svitlobot_tg(channel, provider, grp, status, changed_at, updated_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(channel) DO UPDATE SET "
+            "status=excluded.status, changed_at=excluded.changed_at, updated_at=excluded.updated_at",
+            (channel, provider, grp, status, changed_at, int(time.time())))
+        await conn.commit()
+
+
+async def svitlobot_tg_all() -> list[dict]:
+    return await _all(
+        "SELECT * FROM svitlobot_tg WHERE status != '' AND provider IS NOT NULL AND grp IS NOT NULL")

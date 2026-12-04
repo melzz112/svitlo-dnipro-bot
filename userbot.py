@@ -3,17 +3,20 @@
 - CHANNELS — канали-агрегатори. Пости -> parse_channel -> alerts (аварійні по групах, загальні).
   Коментарі до їх постів (прив'язана група обговорення) -> звіти людей.
 - CHATS — додаткові чати, де пишуть люди: «1.1 нема світла», «-свет», «3.2 +» -> parse_user.
+- svitlobot_channels.json — публічні TG-канали датчиків Світлобота: 🔴/🟢 -> стан точки в БД.
 
 Запуск: python userbot.py (перший раз попросить номер і код). Використовуй ОКРЕМИЙ акаунт.
 """
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import re
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from telethon import TelegramClient, events
 from telethon.tl.functions.channels import GetFullChannelRequest, JoinChannelRequest
@@ -185,8 +188,79 @@ async def get_chat(client, ref: str):
         return None
 
 
+# --- svitlobot Telegram channels ---
+_SVB_CHANNELS_PATH = Path(__file__).with_name("svitlobot_channels.json")
+_SVB_RE = re.compile(r"([🔴🟢])\s*(\d{1,2}:\d{2})")
+_svb_map: dict[str, dict] = {}  # username -> {provider, grp}
+_svb_id_map: dict[int, str] = {}  # entity.id -> username
+
+
+def _load_svb_channels() -> dict[str, dict]:
+    try:
+        raw = json.loads(_SVB_CHANNELS_PATH.read_text(encoding="utf-8"))
+        return {k: v for k, v in raw.items() if isinstance(v, dict) and v.get("provider") and v.get("grp")}
+    except (OSError, ValueError):
+        return {}
+
+
+def _parse_svb_msg(text: str) -> str | None:
+    m = _SVB_RE.search(text)
+    if not m:
+        return None
+    return "off" if m.group(1) == "🔴" else "on"
+
+
+async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
+    global _svb_map, _svb_id_map
+    _svb_map = channels
+    entities = []
+    for username, info in channels.items():
+        try:
+            ent = await client.get_entity(f"@{username}")
+            await client(JoinChannelRequest(ent))
+            entities.append(ent)
+            _svb_id_map[ent.id] = username
+        except Exception as e:
+            log.warning("svitlobot join %s: %r", username, e)
+        await asyncio.sleep(2)
+    log.info("svitlobot: підписано на %d/%d каналів", len(entities), len(channels))
+    return entities
+
+
+async def _backfill_svb(client, entities: list):
+    for ent in entities:
+        username = _svb_id_map.get(ent.id)
+        if not username:
+            continue
+        info = _svb_map[username]
+        try:
+            async for msg in client.iter_messages(ent, limit=1):
+                if msg.raw_text and (status := _parse_svb_msg(msg.raw_text)):
+                    await db.svitlobot_tg_upsert(
+                        username, info["provider"], info["grp"],
+                        status, int(msg.date.timestamp()))
+        except Exception as e:
+            log.warning("svitlobot backfill %s: %r", username, e)
+
+
+async def _on_svb_post(event):
+    text = event.raw_text or ""
+    status = _parse_svb_msg(text)
+    if not status:
+        return
+    username = _svb_id_map.get(event.chat_id)
+    if not username:
+        return
+    info = _svb_map.get(username, {})
+    await db.svitlobot_tg_upsert(
+        username, info.get("provider"), info.get("grp"),
+        status, int(event.date.timestamp()))
+    log.info("svitlobot %s: %s", username, status)
+
+
 async def main():
-    if not (API_ID and API_HASH and (CHANNELS or CHATS)):
+    svb_channels = _load_svb_channels()
+    if not (API_ID and API_HASH and (CHANNELS or CHATS or svb_channels)):
         raise SystemExit("Заповни API_ID, API_HASH і CHANNELS/CHATS у .env")
     await db.init()
     client = TelegramClient(os.getenv("SESSION_PATH", "userbot"), API_ID, API_HASH)
@@ -253,7 +327,15 @@ async def main():
         client.add_event_handler(on_post, events.NewMessage(chats=channels))
     if user_chats:
         client.add_event_handler(on_user_msg, events.NewMessage(chats=user_chats))
-    log.info("Слухаю: %d каналів, %d чатів людей", len(channels), len(user_chats))
+
+    svb_entities = []
+    if svb_channels:
+        svb_entities = await _join_svb_channels(client, svb_channels)
+        if svb_entities:
+            await _backfill_svb(client, svb_entities)
+            client.add_event_handler(_on_svb_post, events.NewMessage(chats=svb_entities))
+
+    log.info("Слухаю: %d каналів, %d чатів, %d svitlobot", len(channels), len(user_chats), len(svb_entities))
     await client.run_until_disconnected()
 
 

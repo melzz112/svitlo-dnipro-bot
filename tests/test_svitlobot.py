@@ -205,14 +205,16 @@ class FetchTests(unittest.IsolatedAsyncioTestCase):
             return 200, row(1, 1) + chr(10) + row(2, 2), {}
 
         with fake_cffi(respond) as made:
-            with (patch.object(svb, "SVITLOBOT_TOKEN_URL", "https://x/token"),
+            with (patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", "http://solver/turnstile"),
+                  patch.object(svb, "SVITLOBOT_TOKEN_URL", "https://x/token"),
                   patch.object(svb, "SVITLOBOT_CHANNELS_URL", "https://x/ch"),
                   patch.object(svb, "_fetch_turnstile", AsyncMock(return_value="ts"))):
                 pts = await svb.fetch_points()
             self.assertEqual([p.status for p in pts], ["on", "off"])
             self.assertEqual(made[-1].calls, [("https://x/token", {"ts": "ts"}), ("https://x/ch", {"t": "tok"})])
             for tok_url, retry in (("https://x/lim", 90), ("https://x/down", None)):
-                with (patch.object(svb, "SVITLOBOT_TOKEN_URL", tok_url),
+                with (patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", "http://solver/turnstile"),
+                      patch.object(svb, "SVITLOBOT_TOKEN_URL", tok_url),
                       patch.object(svb, "SVITLOBOT_CHANNELS_URL", "https://x/ch"),
                       patch.object(svb, "_fetch_turnstile", AsyncMock(return_value="ts"))):
                     with self.assertRaises(svb.SourceError) as e:
@@ -226,6 +228,37 @@ class FetchTests(unittest.IsolatedAsyncioTestCase):
             proxy = svb.sticky_proxy("http://login__cr.ua:pass@proxy.example:1000")
         self.assertEqual(proxy, "http://login__cr.ua__sid.a1b2c3d4:pass@proxy.example:1000")
         self.assertRegex(proxy, r"__sid\.[0-9a-f]{8}")
+
+    async def test_solver_request(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestServer
+
+        seen = []
+
+        async def solve(req):
+            seen.append(dict(req.query))
+            return web.json_response({"value": "turnstile-token"})
+
+        app = web.Application()
+        app.add_routes([web.get("/turnstile", solve)])
+        async with TestServer(app) as srv:
+            with patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", str(srv.make_url("/turnstile"))):
+                self.assertEqual(await svb._fetch_turnstile("http://u:p@proxy:1"), "turnstile-token")
+        self.assertEqual(seen, [{
+            "url": "https://svitlobot.in.ua/maps",
+            "sitekey": svb.SVITLOBOT_SITEKEY,
+            "proxy": "http://u:p@proxy:1",
+        }])
+
+    async def test_get_map_token_receives_ts(self):
+        with fake_cffi(lambda url, params: (200, '"map-token"' if url.endswith("/map") else row(1, 1), {})) as made:
+            with (
+                patch.object(svb, "SVITLOBOT_TOKEN_URL", "https://x/map"),
+                patch.object(svb, "SVITLOBOT_CHANNELS_URL", "https://x/ch"),
+                patch.object(svb, "_fetch_turnstile", AsyncMock(return_value="ts-value")),
+            ):
+                await svb.fetch_raw()
+        self.assertEqual(made[-1].calls[0], ("https://x/map", {"ts": "ts-value"}))
 
     async def test_cffi_session_proxy(self):
         """impersonate=chrome, Origin/Referer сайту; SVITLOBOT_PROXY -> proxy=…, порожній — без проксі."""
@@ -344,8 +377,9 @@ class ConfigTests(unittest.TestCase):
 
         import config
 
-        keys = ("SVITLOBOT_ENABLED", "SVITLOBOT_POLL_INTERVAL_SEC", "SVITLOBOT_POLL_INTERVAL",
-                "SVITLOBOT_BACKOFF_SEC", "SVITLOBOT_API_URL", "SVITLOBOT_FORCE_IPV6", "SVITLOBOT_PROXY")
+        keys = ("SVITLOBOT_ENABLED", "SVITLOBOT_SITEKEY", "SVITLOBOT_TOKEN_SERVICE_URL",
+                "SVITLOBOT_POLL_INTERVAL_SEC", "SVITLOBOT_POLL_INTERVAL", "SVITLOBOT_BACKOFF_SEC",
+                "SVITLOBOT_API_URL", "SVITLOBOT_FORCE_IPV6", "SVITLOBOT_PROXY")
         clean = {k: v for k, v in os.environ.items() if k not in keys}
         with patch.dict(os.environ, {**clean, **env}, clear=True), patch("dotenv.load_dotenv", lambda *a, **k: False):
             return importlib.reload(config)
@@ -360,6 +394,8 @@ class ConfigTests(unittest.TestCase):
     def test_defaults(self):
         c = self._load()
         self.assertTrue(c.SVITLOBOT_ENABLED)
+        self.assertEqual(c.SVITLOBOT_SITEKEY, "0x4AAAAAAGXOB1dcp2HAazro")
+        self.assertEqual(c.SVITLOBOT_TOKEN_SERVICE_URL, "")
         self.assertEqual(c.SVITLOBOT_POLL_INTERVAL, 600)
         self.assertEqual(c.SVITLOBOT_BACKOFF_SEC, 3600)
         self.assertEqual(c.SVITLOBOT_API_URL, "")
@@ -367,10 +403,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c.SVITLOBOT_PROXY, "")
 
     def test_env_overrides(self):
-        c = self._load(SVITLOBOT_ENABLED="false", SVITLOBOT_POLL_INTERVAL_SEC="900", SVITLOBOT_BACKOFF_SEC="7200",
-                       SVITLOBOT_API_URL=" https://script.google.com/macros/s/X/exec ", SVITLOBOT_FORCE_IPV6="true",
-                       SVITLOBOT_PROXY="  socks5://u:p@h:1080 ")
+        c = self._load(SVITLOBOT_ENABLED="false", SVITLOBOT_SITEKEY=" key ",
+                       SVITLOBOT_TOKEN_SERVICE_URL=" http://solver/turnstile ", SVITLOBOT_POLL_INTERVAL_SEC="900",
+                       SVITLOBOT_BACKOFF_SEC="7200", SVITLOBOT_API_URL=" https://script.google.com/macros/s/X/exec ",
+                       SVITLOBOT_FORCE_IPV6="true", SVITLOBOT_PROXY="  socks5://u:p@h:1080 ")
         self.assertFalse(c.SVITLOBOT_ENABLED)
+        self.assertEqual((c.SVITLOBOT_SITEKEY, c.SVITLOBOT_TOKEN_SERVICE_URL), ("key", "http://solver/turnstile"))
         self.assertEqual((c.SVITLOBOT_POLL_INTERVAL, c.SVITLOBOT_BACKOFF_SEC), (900, 7200))
         self.assertEqual(c.SVITLOBOT_API_URL, "https://script.google.com/macros/s/X/exec")
         self.assertTrue(c.SVITLOBOT_FORCE_IPV6)
