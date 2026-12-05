@@ -158,5 +158,61 @@ class CrowdPushTests(VerdictCase):
         self.assertIn("Поки не всім — офіційно відключення до", sent[0])
 
 
+class SensorsVerdictTests(VerdictCase):
+    """Датчики Світлобота (≥ 3 живих) визначають статус групи: ≥ 65% зі світлом — є, ≤ 35% — нема, між — частково."""
+
+    async def sensors(self, on, off):
+        import json
+        await db.kv_set("svb:dtek:1.2", json.dumps({"state": None, "on": on, "off": off, "ts": int(time.time()),
+                                                    "since": int(time.time()), "weak": False}))
+
+    def slot(self):
+        return [Slot(self.t - 1, self.t + 0.5)]
+
+    async def test_screenshot_14_1_sensors_beat_schedule_and_people(self):
+        """Скрін 20:39: за графіком відключення, люди 💡 19 · 🕯 14, датчики 18 з 23 — це «світло є», а не «нема»."""
+        await self.sensors(18, 5)
+        await self.say("on", 3, "on", ago_min=40)
+        await self.say("off", 2, "off", ago_min=40)
+        text = await self.verdict(self.slot())
+        self.assertIn("🟢 <b>Світло є</b>", text)
+        self.assertIn("датчики бачать світло — графік групи зараз не діє", text)
+
+    async def test_sensors_off_ignore_few_on_votes(self):
+        await self.sensors(1, 9)
+        await self.say("on", 3, "on", ago_min=10)
+        text = await self.verdict(self.slot())
+        self.assertIn("🔴 <b>Світла немає</b>", text)
+        self.assertIn("датчики підтверджують", text)
+        self.assertNotIn("дехто пише", text)
+
+    async def test_sensors_mixed_during_outage_is_partial(self):
+        await self.sensors(5, 5)
+        text = await self.verdict(self.slot())
+        self.assertIn("🟡 <b>Частково є світло</b>", text)
+
+    async def test_sensors_off_without_official_outage(self):
+        await self.sensors(0, 6)
+        text = await self.verdict([])
+        self.assertIn("🔴 <b>Світла немає</b>", text)
+        self.assertIn("датчики бачать відключення", text)
+
+    async def test_sensors_mixed_without_official_outage(self):
+        await self.sensors(4, 4)
+        text = await self.verdict([])
+        self.assertIn("🟠 <b>Частина групи без світла</b>", text)
+
+    async def test_sensors_on_without_official_outage(self):
+        await self.sensors(9, 1)
+        text = await self.verdict([])
+        self.assertIn("🟢 <b>Світло є</b>", text)
+        self.assertIn("датчики бачать світло", text)
+
+    async def test_two_sensors_do_not_decide(self):
+        await self.sensors(0, 2)
+        text = await self.verdict([])
+        self.assertNotIn("Світла немає", text)
+
+
 if __name__ == "__main__":
     unittest.main()

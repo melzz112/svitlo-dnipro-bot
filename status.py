@@ -14,7 +14,7 @@ from html import escape
 
 import db
 import svitlobot
-from config import DTEK_POLL_INTERVAL_SEC, TZ
+from config import DTEK_POLL_INTERVAL_SEC, SVITLOBOT_OFF_THRESHOLD, SVITLOBOT_ON_THRESHOLD, TZ
 from providers import get_schedule
 from render import hm, now_h
 
@@ -167,11 +167,22 @@ async def sensors_say_on(grp: str, provider: str) -> bool:
     return s.get("state") == svitlobot.ON and not s.get("weak")  # 1–2 датчики — лише для показу
 
 
-async def sensors_strong_on(grp: str, provider: str) -> bool:
-    """Багато датчиків (≥ 5) і майже всі (≥ 80%) зі світлом — цьому віримо більше, ніж груповому графіку."""
+SENSORS_TRUST_MIN = 3  # стільки живих датчиків у групі, щоб статус групи визначали вони
+
+
+async def sensors_view(grp: str, provider: str) -> str | None:
+    """Що бачать датчики в будинках групи: "on" (≥ 65% зі світлом), "off" (≤ 35%), "mixed" (між ними);
+    None — датчиків менше SENSORS_TRUST_MIN чи даних немає. Датчики — факт, тож важать більше за графік і чати."""
     s = await svitlobot.group_state(provider, grp) or {}
-    alive = s.get("on", 0) + s.get("off", 0)
-    return not s.get("weak") and alive >= 5 and s.get("on", 0) >= 0.8 * alive
+    on, off = s.get("on", 0), s.get("off", 0)
+    if on + off < SENSORS_TRUST_MIN:
+        return None
+    share = on / (on + off)
+    if share >= SVITLOBOT_ON_THRESHOLD:
+        return "on"
+    if share <= SVITLOBOT_OFF_THRESHOLD:
+        return "off"
+    return "mixed"
 
 
 PARTIAL_SHARE = 2 / 3  # без світла менше 2/3 перевірених адрес групи — «частина групи», а не вся група
@@ -219,8 +230,9 @@ async def verdict(grp: str, provider: str) -> str:
         until = site_until
     today_slots = sch.get("today", {}).get(grp)
     note = None
-    # датчики Світлобота в будинках групи: «є світло» — головний аргумент проти «у всієї групи нема»
+    # датчики Світлобота в будинках групи — факт: коли їх досить, статус групи визначають вони
     sensors_on = await sensors_say_on(grp, provider)
+    sv = await sensors_view(grp, provider)
 
     if alert or slot:
         # 1) офіційно зараз відключення — голоси з його початку (від кожної людини — останній)
@@ -232,8 +244,8 @@ async def verdict(grp: str, provider: str) -> str:
         # хвилю «дали» зараз
         r_on, r_off = _recent_votes(people, now)
         till = f" до <b>{until}</b>" if until else ""
-        if slot and not alert and await sensors_strong_on(grp, provider):
-            # за графіком групи — відключення, а датчики в будинках групи масово бачать світло: ДТЕК тепер має
+        if sv == "on" and slot and not alert:
+            # за графіком групи — відключення, а датчики в будинках групи бачать світло: ДТЕК тепер має
             # індивідуальні графіки за адресами, груповий може не збігатися з реальністю
             head, sub = "🟢 <b>Світло є</b>", "датчики бачать світло — графік групи зараз не діє"
         elif await partial_outage(grp, provider, alert, slot, now):
@@ -243,13 +255,19 @@ async def verdict(grp: str, provider: str) -> str:
             else:
                 head = "🟠 <b>Частина групи без світла</b>"
             sub = "екстрене лише на частині адрес групи" + (" · датчики бачать світло" if sensors_on else "")
-        elif (n_on >= ON_PARTIAL_MIN and n_on >= 2 * n_off) or (r_on >= ON_PARTIAL_MIN and r_on >= 2 * r_off):
+        elif sv == "on":
+            head, sub = "🟡 <b>Частково є світло</b>", "датчики бачать світло в більшості будинків групи"
+        elif sv == "mixed":
+            head, sub = "🟡 <b>Частково є світло</b>", "датчики: світло лише в частині будинків групи"
+        elif sv != "off" and ((n_on >= ON_PARTIAL_MIN and n_on >= 2 * n_off)
+                              or (r_on >= ON_PARTIAL_MIN and r_on >= 2 * r_off)):
             head, sub = "🟡 <b>Частково є світло</b>", "люди масово пишуть «дали» — почали вмикати, але не всім"
-        elif (n_on >= 1 and n_on >= n_off) or (r_on >= 2 and r_on > r_off):
+        elif sv != "off" and ((n_on >= 1 and n_on >= n_off) or (r_on >= 2 and r_on > r_off)):
             head, sub = "🔴 <b>Світла немає</b>", "дехто пише, що дали — можливо, почали вмикати"
         else:
             reason = _label(alert["text"]) if alert else "за графіком"
-            head, sub = "🔴 <b>Світла немає</b>", reason + (" · люди підтверджують" if n_off >= 2 else "")
+            confirm = " · датчики підтверджують" if sv == "off" else " · люди підтверджують" if n_off >= 2 else ""
+            head, sub = "🔴 <b>Світла немає</b>", reason + confirm
     else:
         # 2) офіційно відключення немає — «нема» рахуємо лише після офіційного кінця (раніші — про саме відключення)
         end_ts = await _recent_end(grp, provider, sch, now)
@@ -260,13 +278,21 @@ async def verdict(grp: str, provider: str) -> str:
         r_on, r_off = _recent_votes(people, now)
         till = ""
         chats_off = (city_em and n_off >= 2 and n_off > n_on) or (n_off >= OFF_LOCAL_MIN and n_off > n_on)
-        if chats_off and sensors_on:
+        if sv == "off":
+            head, sub = "🔴 <b>Світла немає</b>", ("екстрені відключення · датчики підтверджують" if city_em else
+                                                  "датчики бачать відключення, хоча офіційно його немає — можливо, аварія")
+        elif sv == "mixed":
+            head, sub = "🟠 <b>Частина групи без світла</b>", "датчики: світла немає в частині будинків групи"
+        elif chats_off and sensors_on:
             # кілька людей пишуть «нема», а датчики в будинках групи бачать світло — це частина групи, не вся
             head, sub = "🟠 <b>Частина групи без світла</b>", "люди пишуть «нема», але датчики бачать світло в більшості"
         elif city_em and n_off >= 2 and n_off > n_on:  # під час екстрених «нема» майже напевно правда
             head, sub = "🔴 <b>Світла немає</b>", "екстрені відключення · люди підтверджують"
         elif n_off >= OFF_LOCAL_MIN and n_off > n_on:
             head, sub = "🔴 <b>Світла немає</b>", "люди пишуть, хоча офіційно відключення немає — можливо, локальна аварія"
+        elif sv == "on":
+            head, sub = "🟢 <b>Світло є</b>", ("датчики бачать світло · у місті екстрені — можуть вимкнути"
+                                              if city_em else "датчики бачать світло")
         elif city_em:
             head, sub = "🟠 <b>Екстрені відключення</b>", "графік зараз не діє — світло можуть вимкнути будь-якої миті"
         elif end_ts:

@@ -21,7 +21,7 @@ import status
 import svitlobot
 import sweep
 from config import (CITY, CROWD_MIN, DIGEST_HOUR, QUIET_FROM, QUIET_TO, DTEK_POLL_FAST_SEC, DTEK_POLL_INTERVAL_SEC, DTEK_STREETS, SOURCE, SVITLOBOT_ENABLED,
-                    SVITLOBOT_BACKOFF_SEC, SVITLOBOT_POLL_INTERVAL, TZ)
+                    SVITLOBOT_BACKOFF_SEC, TZ)
 from providers import get_schedule
 from render import Pic, caption_fits, day_text, hm, now_h, now_status, schedule_pic
 
@@ -674,12 +674,12 @@ _svb_fails = 0
 
 
 async def svitlobot_check(bot: Bot):
-    """Датчики Світлобота (раз на SVITLOBOT_POLL_INTERVAL) -> стан кожної групи ДТЕК/ЦЕК; ON<->OFF -> пуш групі.
+    """Датчики Світлобота (раз на svitlobot.poll_interval()) -> стан кожної групи ДТЕК/ЦЕК; ON<->OFF -> пуш групі.
     403 / 429 — пауза SVITLOBOT_BACKOFF_SEC; інша біда (мережа, 401/404/5xx) — 2×, 4× … до години."""
     global _svb_next, _svb_fails
     if not SVITLOBOT_ENABLED or time.monotonic() < _svb_next:
         return
-    _svb_next = time.monotonic() + SVITLOBOT_POLL_INTERVAL
+    _svb_next = time.monotonic() + svitlobot.poll_interval()
     try:
         points = await svitlobot.fetch_points()
     except svitlobot.SourceError as e:
@@ -687,7 +687,7 @@ async def svitlobot_check(bot: Bot):
         if e.status in (403, 429):  # джерело просить відчепитись — година (або довший Retry-After)
             pause = max(e.retry_after or 0, SVITLOBOT_BACKOFF_SEC)
         else:
-            pause = e.retry_after or min(SVITLOBOT_POLL_INTERVAL * 2 ** _svb_fails, 3600)
+            pause = e.retry_after or min(svitlobot.poll_interval() * 2 ** _svb_fails, 3600)
         _svb_next = time.monotonic() + pause
         log.warning("світлобот: %s — наступна спроба за %d с", e, pause)
         await health.mark("svitlobot", False, str(e))

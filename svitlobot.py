@@ -456,10 +456,20 @@ async def fetch_tg_points() -> list[Point]:
     ) for r in rows if r["status"] in (ON, OFF)]
 
 
+def tg_mode() -> bool:
+    """Стани датчиків пише юзербот із TG-каналів у БД (без HTTP до Світлобота)."""
+    return not SVITLOBOT_API_URL and not SVITLOBOT_TOKEN_SERVICE_URL
+
+
+def poll_interval() -> int:
+    # з TG дані в нашій БД щойно після посту — читаємо щохвилини; HTTP-джерело — бережно
+    return min(SVITLOBOT_POLL_INTERVAL, 60) if tg_mode() else SVITLOBOT_POLL_INTERVAL
+
+
 async def fetch_points() -> list[Point]:
     """Точки міста з групами. Без налаштованого API/solver — з Telegram (юзербот);
     інакше — спершу з довідника адрес ДТЕК, далі з підпису датчика чи svitlobot_groups.json."""
-    if not SVITLOBOT_API_URL and not SVITLOBOT_TOKEN_SERVICE_URL:
+    if tg_mode():
         return await fetch_tg_points()
     return await resolve_points(await fetch_raw())
 

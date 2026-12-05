@@ -450,7 +450,7 @@ class BackoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._pause(svb.SourceError("429", 90, status=429)), 3600)
         self.assertEqual(await self._pause(svb.SourceError("429", 7200, status=429)), 7200)  # довший Retry-After
 
-    async def test_poll_interval_600(self):
+    async def _next_after_ok(self) -> float:
         with (
             patch.object(notifier, "SVITLOBOT_ENABLED", True),
             patch.object(notifier.health, "mark", AsyncMock()),
@@ -459,9 +459,17 @@ class BackoffTests(unittest.IsolatedAsyncioTestCase):
             patch.object(svb, "apply", AsyncMock(return_value=[])),
         ):
             await notifier.svitlobot_check(AsyncMock())
-        self.assertEqual(notifier.SVITLOBOT_POLL_INTERVAL, 600)
-        self.assertEqual(notifier._svb_next - 1000.0, 600)
-        self.assertEqual(await self._pause(svb.SourceError("мережа")), 1200)  # інша біда — 2× інтервалу
+        return notifier._svb_next - 1000.0
+
+    async def test_poll_interval_600_http(self):
+        with patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", "http://solver/turnstile"):
+            self.assertEqual(await self._next_after_ok(), 600)
+            self.assertEqual(await self._pause(svb.SourceError("мережа")), 1200)  # інша біда — 2× інтервалу
+
+    async def test_poll_interval_60_tg(self):
+        """TG-режим: стани вже в нашій БД — читаємо щохвилини."""
+        with patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", ""), patch.object(svb, "SVITLOBOT_API_URL", ""):
+            self.assertEqual(await self._next_after_ok(), 60)
 
 
 if __name__ == "__main__":
