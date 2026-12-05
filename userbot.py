@@ -190,7 +190,8 @@ async def get_chat(client, ref: str):
 
 # --- svitlobot Telegram channels ---
 _SVB_CHANNELS_PATH = Path(__file__).with_name("svitlobot_channels.json")
-_SVB_RE = re.compile(r"([🔴🟢])\s*(\d{1,2}:\d{2})")
+# лише «🔴 21:56 Світло зникло» / «🟢 00:55 Світло з'явилося»; пости «Розклад: … 🔴 00:00 - 01:30» — не стан
+_SVB_RE = re.compile(r"^\s*([🔴🟢])\s*(\d{1,2}:\d{2})\s+Світло")
 _svb_map: dict[str, dict] = {}  # username -> {provider, grp}
 _svb_id_map: dict[int, str] = {}  # entity.id -> username
 
