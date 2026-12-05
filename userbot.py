@@ -213,16 +213,22 @@ def _parse_svb_msg(text: str) -> str | None:
 async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
     global _svb_map, _svb_id_map
     from telethon.errors import FloodWaitError
+    from telethon.utils import get_peer_id
 
     _svb_map = channels
     entities = []
     pause = 5
+
+    def _register(ent, username):
+        _svb_id_map[ent.id] = username
+        _svb_id_map[get_peer_id(ent)] = username  # event.chat_id uses marked peer ID
+
     for username, info in channels.items():
         try:
             ent = await client.get_entity(f"@{username}")
             await client(JoinChannelRequest(ent))
             entities.append(ent)
-            _svb_id_map[ent.id] = username
+            _register(ent, username)
             pause = 5
         except FloodWaitError as e:
             wait = e.seconds + 5
@@ -232,7 +238,7 @@ async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
                 ent = await client.get_entity(f"@{username}")
                 await client(JoinChannelRequest(ent))
                 entities.append(ent)
-                _svb_id_map[ent.id] = username
+                _register(ent, username)
             except Exception as e2:
                 log.warning("svitlobot join %s retry: %r", username, e2)
             pause = 10
@@ -244,19 +250,23 @@ async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
 
 
 async def _backfill_svb(client, entities: list):
+    filled = 0
     for ent in entities:
         username = _svb_id_map.get(ent.id)
         if not username:
             continue
         info = _svb_map[username]
         try:
-            async for msg in client.iter_messages(ent, limit=1):
+            async for msg in client.iter_messages(ent, limit=5):
                 if msg.raw_text and (status := _parse_svb_msg(msg.raw_text)):
                     await db.svitlobot_tg_upsert(
                         username, info["provider"], info["grp"],
                         status, int(msg.date.timestamp()))
+                    filled += 1
+                    break
         except Exception as e:
             log.warning("svitlobot backfill %s: %r", username, e)
+    log.info("svitlobot backfill: %d/%d каналів зі статусом", filled, len(entities))
 
 
 async def _on_svb_post(event):
