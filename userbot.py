@@ -199,7 +199,9 @@ _svb_id_map: dict[int, str] = {}  # entity.id -> username
 def _load_svb_channels() -> dict[str, dict]:
     try:
         raw = json.loads(_SVB_CHANNELS_PATH.read_text(encoding="utf-8"))
-        return {k: v for k, v in raw.items() if isinstance(v, dict) and v.get("provider") and v.get("grp")}
+        # з групою — для стану черги; без групи, але з адресою — лише як датчик-близнюк для сусідніх будинків
+        return {k: v for k, v in raw.items()
+                if isinstance(v, dict) and ((v.get("provider") and v.get("grp")) or v.get("street"))}
     except (OSError, ValueError):
         return {}
 
@@ -263,7 +265,7 @@ async def _backfill_svb(client, entities: list):
             async for msg in client.iter_messages(ent, limit=5):
                 if msg.raw_text and (status := _parse_svb_msg(msg.raw_text)):
                     await db.svitlobot_tg_record(
-                        username, info["provider"], info["grp"],
+                        username, info.get("provider"), info.get("grp"),
                         status, int(msg.date.timestamp()))
                     filled += 1
                     break

@@ -145,7 +145,7 @@ def _i(name: str, default: int) -> int:
     return int(os.getenv(name) or default)
 
 
-TWIN_NEAR_M = _i("TWIN_NEAR_M", 500)  # «поруч» — будинки ближче за стільки метрів (без координат — та сама вулиця)
+TWIN_NEAR_M = _i("TWIN_NEAR_M", 1500)  # «поруч» — ближче за стільки метрів (реальний близнюк власника — 1.25 км) (без координат — та сама вулиця)
 TWIN_CONFIRM_AGREE = _i("TWIN_CONFIRM_AGREE", 3)  # стільки різних подій збіглося -> зв'язок підтверджено
 TWIN_CONFIRM_RATIO = float(os.getenv("TWIN_CONFIRM_RATIO") or 0.8)
 TWIN_BREAK_RATIO = float(os.getenv("TWIN_BREAK_RATIO") or 0.6)

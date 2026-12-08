@@ -252,3 +252,182 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
         await twins.set_manual(*self.H, self.CH)
         await twins.set_manual(*self.H, None)
         self.assertIsNone(await twins.best_link(*self.H))
+
+
+from datetime import datetime  # noqa: E402
+from unittest.mock import patch  # noqa: E402
+
+from config import TZ  # noqa: E402
+from providers import Slot  # noqa: E402
+
+CH = "svitlobot_kalinova_47"
+SENS = {CH: {"provider": "dtek", "grp": "3.1", "street": "вул. Калинова", "house": "47"}}
+
+
+def at(h, m=0):
+    return datetime(2026, 12, 8, h, m, tzinfo=TZ).timestamp()
+
+
+def sch(**groups):
+    """sch(g3_1=[(10, 14)]) -> {"today": {"3.1": [Slot(10, 14)]}}"""
+    return {"dtek": {"today": {k[1:].replace("_", "."): [Slot(a, b) for a, b in v] for k, v in groups.items()}}}
+
+
+class PlanEventTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.p = patch("twins.sensors", return_value=SENS)
+        self.p.start()
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "off", int(at(11, 58)))
+
+    async def asyncTearDown(self):
+        self.p.stop()
+
+    async def user(self, uid, street="вул. Калинова", house="1", grp="3.1", **kw):
+        await db.set_user(uid, street=street, house=house, grp=grp, **kw)
+
+    async def confirm(self, street, house):
+        import twins
+
+        await twins.set_manual(street, house, CH)
+
+    def ev(self, status="off", ts=None):
+        ts = int(ts or at(11, 58))
+        return {"event": f"{CH}:{ts}", "channel": CH, "status": status, "ts": ts}
+
+    async def plan(self, ev, now, schedule=None):
+        import twins
+
+        return await twins.plan_event(ev, now, schedule or sch(), await db.users_with_address())
+
+    async def test_off_outside_schedule_pushes_confirmed_and_polls_near(self):
+        await self.user(1, house="1")
+        await self.confirm("вул. Калинова", "1")
+        await self.user(2, house="2")  # та сама вулиця, координат немає — «поруч»
+        await self.user(3, street="вул. Далека", house="9")  # не поруч
+        pushes, polls = await self.plan(self.ev(), at(12))
+        self.assertEqual([(p.uid, p.status) for p in pushes], [(1, "off")])
+        self.assertEqual([(p.uid, p.street, p.num) for p in polls], [(2, "вул. Калинова", "2")])
+
+    async def test_off_during_sensor_group_schedule_nothing(self):
+        await self.user(1, house="1")
+        await self.confirm("вул. Калинова", "1")
+        await self.user(2, house="2", grp="5.1")
+        self.assertEqual(await self.plan(self.ev(), at(12), sch(g3_1=[(10, 14)])), ([], []))
+
+    async def test_house_group_on_schedule_skipped(self):
+        await self.user(1, house="1", grp="3.2")
+        await self.confirm("вул. Калинова", "1")
+        await self.user(2, house="2", grp="3.2")
+        self.assertEqual(await self.plan(self.ev(), at(12), sch(g3_2=[(11, 15)])), ([], []))
+
+    async def test_on_push_only_if_house_dark(self):
+        await self.user(1, house="1")
+        await self.confirm("вул. Калинова", "1")
+        await db.kv_set("house:1", '{"src": "twin", "channel": "x", "start_ts": 1}')
+        await self.user(2, house="2")
+        await self.confirm("вул. Калинова", "2")  # світла в боті не бракує — «з'явилось» не шлемо
+        pushes, polls = await self.plan(self.ev("on", at(12, 30)), at(12, 32))
+        self.assertEqual([(p.uid, p.status) for p in pushes], [(1, "on")])
+        self.assertEqual(polls, [])
+
+    async def test_on_during_schedule_needs_20_min_early(self):
+        await self.user(1, house="1", grp="3.2")
+        await self.confirm("vul", "x")  # шум: інший будинок
+        await self.confirm("вул. Калинова", "1")
+        early, _ = await self.plan(self.ev("on", at(12)), at(12, 1), sch(g3_2=[(10, 14)]))
+        late, _ = await self.plan(self.ev("on", at(13, 50)), at(13, 51), sch(g3_2=[(10, 14)]))
+        self.assertEqual([p.uid for p in early], [1])
+        self.assertEqual(late, [])
+
+    async def test_poll_limits_per_day_and_house_and_event(self):
+        ev = self.ev()
+        await self.user(1, house="1")
+        for i in range(2):  # уже 2 опитування сьогодні
+            await db.twin_poll_add(1, f"other:{i}", "вул. Калинова", "1", "other", 1)
+        await self.user(2, house="2")
+        await self.user(3, house="2")
+        await self.user(4, house="2")  # 3 мешканці — опитуємо не більше 2
+        _, polls = await self.plan(ev, at(12))
+        self.assertEqual(sorted(p.uid for p in polls), [2, 3])
+
+    async def test_poll_max_houses_prefers_fewer_votes(self):
+        import twins
+
+        for i in range(25):
+            await self.user(100 + i, house=str(100 + i))
+        for i in range(5):  # у будинків 100..104 уже є голоси за цей датчик
+            await twins.vote(f"{CH}:old{i}", "вул. Калинова", str(100 + i), CH, True)
+        _, polls = await self.plan(self.ev(), at(12))
+        self.assertEqual(len(polls), 20)
+        self.assertFalse({p.num for p in polls} & {"100", "101", "102", "103", "104"})
+
+    async def test_poll_respects_quiet_and_mute_poll(self):
+        await self.user(1, house="1", quiet=1)
+        await self.user(2, house="2", mute="poll")
+        await self.user(3, house="3", mute="house")
+        await self.user(4, house="4", notify_on=0)
+        await self.user(5, house="5", quiet=1)
+        _, night = await self.plan(self.ev(ts=at(23, 30)), at(23, 32))
+        _, day = await self.plan(self.ev(), at(12))
+        self.assertEqual(night, [])  # 1 і 5 сплять, решта вимкнули
+        self.assertEqual(sorted(p.uid for p in day), [1, 5])
+
+
+class PendingEventsTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.p = patch("twins.sensors", return_value=SENS)
+        self.p.start()
+
+    async def asyncTearDown(self):
+        self.p.stop()
+
+    async def test_first_run_absorbs_state(self):
+        import twins
+
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "on", 1000)
+        self.assertEqual(await twins.pending_events(2000), [])
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "off", 3000)
+        self.assertEqual([(e["status"], e["ts"]) for e in await twins.pending_events(3100)], [("off", 3000)])
+        self.assertEqual(await twins.pending_events(3200), [])  # уже оброблено
+
+    async def test_flapping_sensor_ignored(self):
+        import twins
+
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "on", 1000)
+        await twins.pending_events(1500)
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "off", 2000)
+        self.assertEqual(await twins.pending_events(2030), [])  # ще не протрималось хвилину
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "on", 2040)  # блимнуло назад
+        self.assertEqual(await twins.pending_events(2200), [])  # для бота нічого не змінилось
+
+    async def test_old_event_after_restart_ignored(self):
+        import twins
+
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "on", 1000)
+        await twins.pending_events(1500)
+        await db.svitlobot_tg_upsert(CH, "dtek", "3.1", "off", 2000)
+        self.assertEqual(await twins.pending_events(2000 + 16 * 60), [])  # бот лежав 16 хв — без пушів
+        self.assertEqual(await twins.pending_events(2000 + 17 * 60), [])  # і стан запам'ятали
+
+
+class MapCoordsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_geo_step_uses_map_coords(self):
+        from unittest.mock import AsyncMock
+
+        import twins
+
+        sens = {CH: {"provider": "dtek", "grp": "16.1", "street": "вул. Калинова", "house": "47",
+                     "lat": 48.5124, "lon": 35.0635}}
+        geo = AsyncMock(return_value=(1.0, 1.0))
+        with patch.object(twins, "sensors", return_value=sens), patch("address.forward_geocode", geo):
+            self.assertTrue(await twins.geo_step(time.time()))
+        geo.assert_not_awaited()  # координати з карти Світлобота — Nominatim не потрібен
+        self.assertEqual((await db.house_geo_get("вул. Калинова", "47"))["lat"], 48.5124)
+
+    async def test_sensor_without_provider_is_near_any(self):
+        import twins
+
+        await db.house_geo_set("вул. Микитинська", "14", 48.5105, 35.0468)
+        await db.house_geo_set("вул. Калинова", "47", 48.5124, 35.0635)
+        # реальний випадок власника: 1.25 км, датчик без підпису постачальника
+        self.assertTrue(await twins.near("вул. Микитинська", "14", "вул. Калинова", "47", "dtek", None))

@@ -2,6 +2,11 @@
 
     python scripts/fill_sensor_addresses.py --db-path dtek_seed.db           # лише показати
     python scripts/fill_sensor_addresses.py --db-path dtek_seed.db --write   # дописати знайдене в svitlobot_channels.json
+    python scripts/fill_sensor_addresses.py --db-path dtek_seed.db --points points.txt --write
+
+--points — точки з карти svitlobot.in.ua/map (рядок «slug|адреса|lat|lon|D14.1 або C1.1 або -»): точна адреса й
+координати від самого Світлобота; нові канали додаються в список (юзербот підпишеться після перезапуску), група — з
+карти, а якщо там «-» — з довідника ДТЕК за адресою.
 
 Береться назва каналу («svitlobot_kalinova_47»), латиниця -> кирилиця, вулиця шукається в довіднику dtek_streets.
 Канали, де street/house уже є, не чіпаємо. «НЕ ЗНАЙДЕНО» — дописати руками (поля "street" і "house").
@@ -15,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from address import match_street, norm_house, parse_text_address  # noqa: E402
+from address import match_street, norm_house, parse_text_address, street_options  # noqa: E402
 from twins import CHANNELS_PATH, slug_address  # noqa: E402
 
 _MULTI = [("tskoho", "цького"), ("tskogo", "цького"), ("skoho", "ського"), ("skogo", "ського"), ("skyi", "ський"),
@@ -39,9 +44,62 @@ def match(words: str, streets: list[str]) -> str | None:
     return None
 
 
+def _house_exists(conn, street: str, house: str) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM dtek_houses h JOIN dtek_streets s ON s.id=h.street_id WHERE s.raw_name=? AND h.house_norm=?",
+        (street, norm_house(house))).fetchone())
+
+
+def _street_with_house(conn, query: str, house: str, streets: list[str]) -> str | None:
+    """Вулиця ДТЕК, де такий будинок справді є («Макарова 1Б» не стане «вул. Макова, 1Б»)."""
+    for st in dict.fromkeys(filter(None, [match_street(query, streets), *street_options(query, streets)])):
+        if _house_exists(conn, st, house):
+            return st
+    return None
+
+
+def _house_group(conn, street: str, house: str) -> str | None:
+    row = conn.execute(
+        "SELECT h.group_name FROM dtek_houses h JOIN dtek_streets s ON s.id=h.street_id "
+        "WHERE s.raw_name=? AND h.house_norm=? AND h.group_name IS NOT NULL", (street, norm_house(house))).fetchone()
+    return row[0] if row else None
+
+
+def merge_points(channels: dict, points_path: str, streets: list[str], conn) -> None:
+    """Точки з карти Світлобота -> svitlobot_channels.json: адреса, координати, нові канали."""
+    import re
+
+    for line in Path(points_path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        slug, addr, lat, lon, grp = line.split("|")
+        ch = "svitlobot_" + slug.lstrip("~")
+        ch = next((k for k in channels if k.lower() == ch.lower()), ch)
+        info = channels.setdefault(ch, {})
+        place = addr.split("->")[-1].replace("i", "і")  # «Сiчових» з латинською i
+        street_q, house = parse_text_address(re.sub(r"\(.*?\)", "", place))
+        street = _street_with_house(conn, street_q, house, streets) if street_q and house else None
+        if street and house:
+            info["street"], info["house"] = street, norm_house(house)
+            info.pop("addr_src", None)
+        elif street_q and house and not info.get("street"):
+            # будинку в довіднику ДТЕК не знайшли — адреса як на карті; «поруч» усе одно рахуємо за координатами
+            info["street"], info["house"], info["addr_src"] = street_q.strip(" ,"), norm_house(house), "map"
+        info["lat"], info["lon"] = float(lat), float(lon)
+        if grp != "-":
+            info["provider"], info["grp"] = ("cek" if grp[0] == "C" else "dtek"), grp[1:]
+        elif not info.get("grp") and street and house and (g := _house_group(conn, street, house)):
+            info["provider"], info["grp"] = "dtek", g
+        state = ("без групи" if not info.get("grp") else
+                 "адреса з карти" if info.get("addr_src") else "адреса" if info.get("street") else "без адреси")
+        print(f"{ch:40} {info.get('provider') or '?'} {info.get('grp') or '?':5} {info.get('street', addr)}, "
+              f"{info.get('house', '')} [{state}]")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--db-path", required=True, help="БД з довідником dtek_streets")
+    ap.add_argument("--points", help="точки з карти Світлобота: slug|адреса|lat|lon|група")
     ap.add_argument("--write", action="store_true", help="дописати знайдене в svitlobot_channels.json")
     args = ap.parse_args()
 
@@ -49,6 +107,8 @@ def main():
     titles = {k.removeprefix("svb_title:"): v for k, v in
               sqlite3.connect(args.db_path).execute("SELECT k, v FROM kv WHERE k LIKE 'svb_title:%'")}
     channels = json.loads(CHANNELS_PATH.read_text(encoding="utf-8"))
+    if args.points:
+        merge_points(channels, args.points, streets, sqlite3.connect(args.db_path))
     found = 0
     for ch, info in channels.items():
         if info.get("street") and info.get("house"):

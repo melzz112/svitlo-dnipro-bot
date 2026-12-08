@@ -60,7 +60,7 @@ async def _coords(street: str, num: str) -> tuple[float, float] | None:
 
 async def near(street: str, num: str, s_street: str, s_house: str, provider_house: str, provider_sensor: str) -> bool:
     """Будинок поруч з датчиком: той самий постачальник і ≤ TWIN_NEAR_M (без координат — та сама вулиця)."""
-    if provider_house != provider_sensor:
+    if provider_sensor and provider_house != provider_sensor:  # у датчика без підпису постачальник невідомий
         return False
     a, b = await _coords(street, num), await _coords(s_street, s_house)
     if a and b:
@@ -79,10 +79,18 @@ async def _geo_todo(now: float) -> tuple[str, str] | None:
 
 
 async def geo_step(now: float | None = None) -> bool:
-    """Одна адреса за виклик: спершу датчики, далі будинки підписників. True — щось геокодували."""
+    """Одна адреса за виклик: спершу датчики, далі будинки підписників. True — щось геокодували.
+    Координати датчиків з карти Світлобота (lat/lon у svitlobot_channels.json) пишемо всі одразу, без Nominatim."""
     import address
 
     now = time.time() if now is None else now
+    wrote = False
+    for s in sensors().values():
+        if s.get("lat") is not None and not await db.house_geo_get(s["street"], s["house"]):
+            await db.house_geo_set(s["street"], s["house"], s["lat"], s["lon"])
+            wrote = True
+    if wrote:
+        return True
     todo = await _geo_todo(now)
     if not todo:
         return False
