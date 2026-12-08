@@ -77,8 +77,7 @@ class ScheduleSourceTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual(requests, [
             "/api/blackout-service/public/shutdowns/regions/3/dsos/301/planned-outages",
             "/api/blackout-service/public/shutdowns/regions/3/dsos/303/planned-outages",
-            # «завтра» немає в YASNO -> для ДТЕК пробуємо outage-data-ua (для ЦЕК — ні, там немає фактичного графіка)
-            "/Baskerville42/outage-data-ua/main/data/dnipro.json",
+            # дзеркало outage-data-ua вимкнено (OUA_URL порожній) — його не смикаємо
         ])
 
     async def test_dtek_schedule_comes_from_dtek_fact_not_yasno(self):

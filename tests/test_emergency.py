@@ -367,7 +367,8 @@ class GetEmergencyTests(unittest.IsolatedAsyncioTestCase):
         data = {"lastUpdated": "2099-01-01T00:00:00Z", "lastUpdateStatus": {"ok": True},
                 "attention": {"text": DNIPRO_NOW}, "fact": {"data": {}}}
         with (
-            patch.multiple(providers, SOURCE="dtek", CITY="dnipro", _site_cache={}, _site_locks={}, _notices={}),
+            patch.multiple(providers, SOURCE="dtek", CITY="dnipro", _site_cache={}, _site_locks={}, _notices={},
+                           OUA_URL="https://example.test/dnipro.json"),
             patch.object(providers, "fetch_dtek", AsyncMock(side_effect=httpx.ConnectError("blocked"))),
             patch.object(providers.httpx, "AsyncClient", side_effect=lambda **kw: _client(data, **kw)),
             self.assertLogs("providers", "WARNING"),
@@ -376,6 +377,18 @@ class GetEmergencyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(em.active)
         self.assertEqual(em.source, "oua")
         self.assertIn("м. Дніпро", em.text)
+
+    async def test_oua_disabled_by_default_no_request_no_warning(self):
+        """Дзеркало outage-data-ua видалили (404) — без OUA_URL його не смикаємо й лог не засмічуємо."""
+        fetch = AsyncMock()
+        with (
+            patch.multiple(providers, SOURCE="dtek", CITY="dnipro", _site_cache={}, _site_locks={}, _notices={},
+                           OUA_URL=""),
+            patch.object(providers, "fetch_outage_data_ua", fetch),
+            self.assertNoLogs("providers", "WARNING"),
+        ):
+            self.assertIsNone(await providers._site_schedule("oua", "dtek", providers.datetime.now(providers.TZ).date()))
+        fetch.assert_not_called()
 
 
 _real_client = httpx.AsyncClient

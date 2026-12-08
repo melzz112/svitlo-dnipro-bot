@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -33,7 +34,9 @@ DTEK_URL = "https://www.dtek-dnem.com.ua/ua/shutdowns"
 YASNO_URL = "https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/{region}/dsos/{dso}/planned-outages"
 YASNO_OPERATORS = {"dnipro": {"dtek": (3, 301), "cek": (3, 303)}, "kyiv": {"dtek": (25, 902)}}
 # Відкритий агрегатор (той самий формат, що віддає сайт ДТЕК, але готовим JSON — без антибота).
-OUA_URL = "https://raw.githubusercontent.com/Baskerville42/outage-data-ua/main/data/dnipro.json"
+# Дзеркало outage-data-ua (Baskerville42) видалили з GitHub (12.2026, 404) — за замовчуванням вимкнено, щоб не смикати
+# мертву адресу й не засмічувати логи. Зʼявиться нова адреса — задати OUA_URL у .env.
+OUA_URL = os.getenv("OUA_URL", "")
 
 
 @dataclass
@@ -362,6 +365,8 @@ async def channel_schedule(provider: str, day: date) -> DaySchedule:
 
 
 async def _site_schedule(source: str, provider: str, today: date) -> dict[str, DaySchedule] | None:
+    if source == "oua" and not OUA_URL:  # дзеркало вимкнено — без запитів і без попереджень у лозі
+        return None
     key = (source, provider)
     async with _site_locks.setdefault(key, asyncio.Lock()):
         if cached := _site_cache.get(key):
