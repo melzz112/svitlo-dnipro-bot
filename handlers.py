@@ -308,19 +308,38 @@ async def now(cb: CallbackQuery):
     clock = datetime.now(TZ).strftime("%H:%M")
     grps = db.user_groups(u)
     text = f"⚡ <b>{_pname(u)} · {'група' if len(grps) == 1 else 'групи'} {' + '.join(grps)}</b> · {clock}\n\n"
-    if house := await house_block(u, ask=True):  # найточніше — що сайт ДТЕК каже саме про твій будинок
-        text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
-    else:
-        text += await verdict(u["grp"], _prov(u))
-    for g in grps[1:]:  # інші черги будинку
-        text += f"\n\n🏢 <b>Група {g}</b>\n" + await verdict(g, _prov(u), brief=True)
-    await edit(cb, text, kb.now_kb(await _outages_count(u)))
+    house = await house_block(u, ask=True)  # найточніше — що сайт ДТЕК каже саме про твій будинок
+    if len(grps) == 1:
+        if house:
+            text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
+        else:
+            text += await verdict(u["grp"], _prov(u))
+        await edit(cb, text, kb.now_kb(await _outages_count(u)))
+        return
+    # кілька черг будинку: кожна — однаковим коротким блоком; «у місті екстрені» — один раз унизу
+    blocks, city = [], ""
+    for g in grps:
+        lines = (await verdict(g, _prov(u), brief=True)).split("\n")
+        city = next((x for x in lines if x.startswith(CITY_EM_LINE)), city)
+        blocks.append("\n".join(x for x in lines if not x.startswith(CITY_EM_LINE)))
+    text += (f"{house}\n\n" if house else "") + "\n\n".join(blocks) + "\n\n" + MULTI_WHY
+    if city:
+        text += f"\n\n{city}"
+    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps]))
 
 
-async def _outages_count(u: dict) -> int:
-    if _prov(u) != "dtek" or not u.get("grp"):
+CITY_EM_LINE = "🚨 У Дніпрі екстрені"
+MULTI_WHY = ("<i>❓ Чому дві групи? На сайті ДТЕК твій будинок записаний одразу в кількох чергах: великі будинки "
+             "часто живляться кількома лініями — різні під'їзди чи частини будинку від різних. Котрий під'їзд у якій "
+             "черзі, ДТЕК не вказує, тож я стежу за всіма й попереджаю про кожну. Знаєш свою — обери її в "
+             "⚙️ Налаштування → група, і я лишу тільки її.</i>")
+
+
+async def _outages_count(u: dict, grp: str | None = None) -> int:
+    grp = grp or u.get("grp")
+    if _prov(u) != "dtek" or not grp:
         return 0
-    s = await _site_group(u["grp"], datetime.now(TZ)) or {}
+    s = await _site_group(grp, datetime.now(TZ)) or {}
     return int(s.get("out", s.get("off")) or 0)
 
 
@@ -352,15 +371,17 @@ def outages_text(grp: str, houses: list, now: datetime) -> str:
 
 
 @router.callback_query(kb.Nav.filter(F.to == "outages"))
-async def outages(cb: CallbackQuery):
+async def outages(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     if not (u := await _need_group(cb)):
         return
-    houses = await dtek_site.group_outages(u["grp"]) if _prov(u) == "dtek" else []
+    arg = callback_data.arg if callback_data else ""
+    grp = arg if arg in db.user_groups(u) else u["grp"]  # будинок з кількома чергами — та, що натиснули
+    houses = await dtek_site.group_outages(grp) if _prov(u) == "dtek" else []
     b = kb.InlineKeyboardBuilder()
-    b.button(text="🔄 Оновити", callback_data=kb.Nav(to="outages"))
+    b.button(text="🔄 Оновити", callback_data=kb.Nav(to="outages", arg=arg))
     b.button(text="⚡ Зараз", callback_data=kb.Nav(to="now"))
     b.adjust(2)
-    await edit(cb, outages_text(u["grp"], houses, datetime.now(TZ)), b.as_markup())
+    await edit(cb, outages_text(grp, houses, datetime.now(TZ)), b.as_markup())
 
 
 @router.callback_query(kb.Nav.filter(F.to == "chats"))

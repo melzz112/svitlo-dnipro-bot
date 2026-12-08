@@ -210,15 +210,22 @@ def sched_kb(day: str):
     return b.as_markup()
 
 
-def now_kb(outages: int = 0):
-    """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків."""
+def now_kb(outages: int | list[tuple[str, int]] = 0):
+    """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків.
+    Список [(група, к-сть)] — будинок з кількома чергами: кнопка на кожну групу, де є адреси без світла."""
+    multi = isinstance(outages, list)
+    shown = [(g, n) for g, n in (outages if multi else [("", outages)]) if n]
     b = InlineKeyboardBuilder()
     b.button(text="🔄 Оновити", callback_data=Nav(to="now"))
     b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today"))
-    if outages:
-        b.button(text=f"🏠 Які адреси без світла ({outages})", callback_data=Nav(to="outages"))
+    for i, (g, n) in enumerate(shown):
+        if not multi:
+            text = f"🏠 Які адреси без світла ({n})"
+        else:
+            text = f"🏠 Без світла: {g} ({n})" if i == 0 else f"🏠 {g} ({n})"
+        b.button(text=text, callback_data=Nav(to="outages", arg=g))
     _back(b)
-    b.adjust(2, *([1] if outages else []), 1)
+    b.adjust(2, *([len(shown)] if shown else []), 1)
     return b.as_markup()
 
 

@@ -87,3 +87,76 @@ class MultiGroupTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NowScreenMultiTests(unittest.IsolatedAsyncioTestCase):
+    """Екран «⚡ Зараз» для будинку з кількома чергами."""
+    asyncSetUp = MultiGroupTests.asyncSetUp
+    asyncTearDown = MultiGroupTests.asyncTearDown
+
+    async def now_text(self, verdicts: dict, counts: dict | None = None):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+
+        await db.get_user(1)
+        await db.set_user(1, grp="17.1", grp_extra="18.1", street="вул. Вернадського Володимира", house="20")
+
+        async def fake_verdict(grp, provider, brief=False):
+            return verdicts[grp]
+
+        async def fake_count(u, grp=None):
+            return (counts or {}).get(grp or u["grp"], 0)
+
+        msg = SimpleNamespace(edit_text=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch.object(handlers, "verdict", fake_verdict), \
+                patch.object(handlers, "house_block", AsyncMock(return_value="🏠 <b>вул. Вернадського, 20</b>")), \
+                patch.object(handlers, "_outages_count", fake_count):
+            await handlers.now(cb)
+        kw = msg.edit_text.call_args
+        markup = kw.kwargs["reply_markup"]
+        return kw.args[0], [(b.text, b.callback_data) for row in markup.inline_keyboard for b in row]
+
+    VERD = {"17.1": "<b>Група 17.1</b> · 🟠 Частина\n📡 Датчики\n🚨 У Дніпрі екстрені — графік не діє",
+            "18.1": "<b>Група 18.1</b> · 🟠 Частина\n📡 Датчики\n🚨 У Дніпрі екстрені — графік не діє"}
+
+    async def test_groups_same_look_no_double_header(self):
+        text, _ = await self.now_text(self.VERD)
+        self.assertNotIn("🏢 <b>Група 18.1</b>", text)
+        self.assertEqual(text.count("Група 18.1"), 1)
+        self.assertIn("<b>Група 17.1</b> · 🟠", text)
+
+    async def test_city_emergency_line_once_at_the_end(self):
+        text, _ = await self.now_text(self.VERD)
+        self.assertEqual(text.count("🚨 У Дніпрі екстрені — графік не діє"), 1)
+        self.assertTrue(text.rstrip().endswith("🚨 У Дніпрі екстрені — графік не діє"))
+
+    async def test_explains_why_several_groups(self):
+        text, _ = await self.now_text(self.VERD)
+        self.assertIn("Чому дві групи?", text)
+        self.assertIn("⚙️ Налаштування", text)  # як лишити одну, якщо знаєш свою
+
+    async def test_outage_button_per_group(self):
+        import keyboards as kb
+
+        _, buttons = await self.now_text(self.VERD, {"17.1": 491, "18.1": 98})
+        self.assertIn(("🏠 Без світла: 17.1 (491)", kb.Nav(to="outages", arg="17.1").pack()), buttons)
+        self.assertIn(("🏠 18.1 (98)", kb.Nav(to="outages", arg="18.1").pack()), buttons)
+
+    async def test_outages_screen_opens_requested_group(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+
+        await db.get_user(1)
+        await db.set_user(1, grp="17.1", grp_extra="18.1", provider="dtek")
+        msg = SimpleNamespace(edit_text=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch("dtek_site.group_outages", AsyncMock(return_value=[])) as go:
+            await handlers.outages(cb, kb.Nav(to="outages", arg="18.1"))
+            await handlers.outages(cb, kb.Nav(to="outages", arg="5.2"))  # чужа група — не показуємо
+        self.assertEqual([c.args[0] for c in go.await_args_list], ["18.1", "17.1"])
