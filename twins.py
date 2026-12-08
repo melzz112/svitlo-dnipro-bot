@@ -386,3 +386,31 @@ async def pick_list(street: str, num: str, provider: str, now: float) -> list[tu
         items.append((dist is None, s["street"] != street, dist or 0, ch, sensor_name(s), dist))
     items.sort()
     return [(ch, name, dist) for *_, ch, name, dist in items[:TWIN_PICK_MAX]]
+
+
+# ---------- звірка зв'язків з історією відключень будинків на сайті ДТЕК ----------
+HIST_KEY = "twin_hist_cursor"
+
+
+async def history_check(now: float):
+    """Відключення будинків, що закінчились після минулої звірки: датчик зв'язку погас у межах ±90 хв від початку —
+    голос «збіглося» (та сама подія, що й в опитуванні, — двічі не рахується), не погас — «не збіглося».
+    Датчик без історії до того часу — пропускаємо (даних немає)."""
+    from config import TWIN_MATCH_WINDOW_SEC as W
+
+    cursor = int(await db.kv_get(HIST_KEY) or 0)
+    last = cursor
+    for o in await db.house_outages_closed_since(cursor + 1):
+        last = max(last, o["end_ts"])
+        for link in await db.twin_links_for_house(o["street"], o["num"]):
+            if link["state"] == "broken":
+                continue
+            ch, start = link["channel"], o["start_ts"]
+            if not await db.sensor_events_between(ch, 0, start - W):
+                continue
+            offs = [e for e in await db.sensor_events_between(ch, start - W, start + W) if e["status"] == "off"]
+            if offs:
+                await vote(f"{ch}:{offs[0]['ts']}", o["street"], o["num"], ch, True)
+            else:
+                await vote(f"dtek:{o['street']}:{o['num']}:{start}", o["street"], o["num"], ch, False)
+    await db.kv_set(HIST_KEY, str(last))

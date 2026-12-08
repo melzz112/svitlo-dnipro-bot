@@ -820,6 +820,22 @@ async def _twin_push(bot: Bot, p, ev: dict, name: str):
         await dtek_site.log_outage(p.uid, False)
 
 
+_twin_hist_next = 0.0
+
+
+async def twin_history(bot: Bot):
+    """Раз на 15 хв: звірка зв'язків близнюків з історією ДТЕК і прибирання старої історії."""
+    global _twin_hist_next
+    import twins
+
+    if time.monotonic() < _twin_hist_next:
+        return
+    _twin_hist_next = time.monotonic() + 900
+    now = time.time()
+    await twins.history_check(now)
+    await db.twin_cleanup(now)
+
+
 async def twin_geo(bot: Bot):
     """Координати адрес датчиків і будинків підписників — по одній за такт (Nominatim: ≤1 запит/с)."""
     import twins
@@ -834,7 +850,7 @@ async def loop(bot: Bot, every=60):
     n = 0
     while True:
         for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
-                    health.check, morning_digest, accuracy_check, twin_check, twin_geo) + (
+                    health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo) + (
                 (tick,) if n % 4 == 0 else ()):
             try:
                 await job(bot)

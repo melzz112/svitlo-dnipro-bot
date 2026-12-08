@@ -762,3 +762,73 @@ class PickHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await twins.best_link("вул. Микитинська", "14"))["channel"], CH)
         markup = msg.edit_text.call_args.kwargs["reply_markup"]
         self.assertTrue(any(b.text.startswith("✅ Калинова 47") for row in markup.inline_keyboard for b in row))
+
+
+class HouseHistoryTests(unittest.IsolatedAsyncioTestCase):
+    ST = "вул. Микитинська"
+
+    def fmt(self, ts):
+        return datetime.fromtimestamp(ts, TZ).strftime("%H:%M %d.%m.%Y")
+
+    async def test_save_site_houses_opens_and_closes_outage(self):
+        start = int(time.time()) // 60 * 60 - 3600
+        await db.save_site_houses(self.ST, [("14", "14.1", "", "", "", "", "")])
+        await db.save_site_houses(self.ST, [("14", "14.1", "emergency", "", self.fmt(start), "", "")])
+        await db.save_site_houses(self.ST, [("14", "14.1", "emergency", "", self.fmt(start), "", "")])  # те саме
+        await db.save_site_houses(self.ST, [("14", "14.1", "", "", "", "", "")])
+        rows = await db.house_outages_closed_since(0)
+        self.assertEqual([(r["num"], r["kind"], r["start_ts"]) for r in rows], [("14", "emergency", start)])
+        self.assertIsNotNone(rows[0]["end_ts"])
+
+    async def test_schedule_kind_not_logged(self):
+        await db.save_site_houses(self.ST, [("14", "14.1", "schedule", "", "", "", "")])
+        await db.save_site_houses(self.ST, [("14", "14.1", "", "", "", "", "")])
+        self.assertEqual(await db._all("SELECT * FROM house_outages"), [])
+
+    async def test_missing_house_in_answer_does_not_close(self):
+        await db.save_site_houses(self.ST, [("14", "14.1", "emergency", "", "", "", "")])
+        await db.save_site_houses(self.ST, [("16", "14.1", "", "", "", "", "")])  # 14 у відповіді немає
+        self.assertEqual(await db.house_outages_closed_since(0), [])
+
+    async def test_history_check_agree_and_disagree(self):
+        import twins
+
+        now = int(time.time())
+        for num, ch in (("14", "a"), ("16", "b")):
+            await db.twin_link_put({"street": self.ST, "num": num, "channel": ch})
+        await db.sensor_event_add("a", "on", now - 9 * 3600)
+        await db.sensor_event_add("b", "on", now - 9 * 3600)
+        await db.sensor_event_add("a", "off", now - 5 * 3600 + 600)  # датчик a погас разом із будинком 14
+        for num in ("14", "16"):
+            await db.house_outage_open(self.ST, num, "emergency", now - 5 * 3600)
+            await db.house_outage_close(self.ST, num, now - 3600)
+        await twins.history_check(now)
+        self.assertEqual((await db.twin_link_get(self.ST, "14", "a"))["agree"], 1)
+        self.assertEqual((await db.twin_link_get(self.ST, "16", "b"))["disagree"], 1)
+        await twins.history_check(now + 60)  # ті самі відключення вдруге не рахуємо
+        self.assertEqual((await db.twin_link_get(self.ST, "14", "a"))["agree"], 1)
+
+    async def test_history_check_skips_sensor_without_history(self):
+        import twins
+
+        now = int(time.time())
+        await db.twin_link_put({"street": self.ST, "num": "14", "channel": "new"})
+        await db.house_outage_open(self.ST, "14", "emergency", now - 5 * 3600)
+        await db.house_outage_close(self.ST, "14", now - 3600)
+        await twins.history_check(now)
+        link = await db.twin_link_get(self.ST, "14", "new")
+        self.assertEqual((link["agree"], link["disagree"]), (0, 0))
+
+    async def test_history_check_no_double_vote_with_poll(self):
+        import twins
+
+        now = int(time.time())
+        off_ts = now - 5 * 3600 + 600
+        await db.twin_link_put({"street": self.ST, "num": "14", "channel": "a"})
+        await db.sensor_event_add("a", "on", now - 9 * 3600)
+        await db.sensor_event_add("a", "off", off_ts)
+        await twins.vote(f"a:{off_ts}", self.ST, "14", "a", True)  # уже відповіли на опитування
+        await db.house_outage_open(self.ST, "14", "emergency", now - 5 * 3600)
+        await db.house_outage_close(self.ST, "14", now - 3600)
+        await twins.history_check(now)
+        self.assertEqual((await db.twin_link_get(self.ST, "14", "a"))["agree"], 1)

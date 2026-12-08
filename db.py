@@ -386,12 +386,31 @@ async def save_site_houses(street: str, rows: list[tuple]):
     """Свіжа відповідь сайту по вулиці -> site_houses: (num, groups, kind, sub_type, start, end, cek).
     Будинки, яких у відповіді вже немає, прибираємо, щоб не висіли зі старим станом."""
     now = int(time.time())
+    before = {r["num"]: r["kind"] for r in await _all("SELECT num, kind FROM site_houses WHERE street=?", (street,))}
+    await _log_house_outages(street, before, rows, now)
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("DELETE FROM site_houses WHERE street=?", (street,))
         await db.executemany(
             "INSERT OR REPLACE INTO site_houses(street, num, groups, kind, sub_type, start, end_, cek, ts) "
             "VALUES(?,?,?,?,?,?,?,?,?)", [(street, *r, now) for r in rows])
         await db.commit()
+
+
+def _is_out(kind) -> bool:
+    return bool(kind) and kind != "schedule"  # «за графіком» — не аварія будинку
+
+
+async def _log_house_outages(street: str, before: dict, rows: list[tuple], now: int):
+    """Історія відключень кожного будинку (house_outages) для звірки з датчиками-близнюками. Будинку немає у
+    відповіді — нічого не закриваємо (сайт інколи віддає вулицю не повністю)."""
+    from dtek_site import dt_ts
+
+    for num, _groups, kind, _sub, start, _end, _cek in rows:
+        was, now_out = _is_out(before.get(num)), _is_out(kind)
+        if now_out and not was:
+            await house_outage_open(street, num, kind, min(dt_ts(start) or now, now))
+        elif was and not now_out:
+            await house_outage_close(street, num, now)
 
 
 async def site_houses(since: int) -> list[dict]:
