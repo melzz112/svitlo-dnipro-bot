@@ -947,3 +947,91 @@ class ReviewFixTests(unittest.IsolatedAsyncioTestCase):
             await notifier.twin_geo(None)
             await notifier.twin_geo(None)
         self.assertEqual(step.await_count, 1)
+
+
+class PickPagingTests(unittest.IsolatedAsyncioTestCase):
+    """Власник не бачив свого близнюка (Калинова 47) у списку: будинок ще не мав координат, а список — лише 8."""
+
+    def sens(self, n=12):
+        return {f"svitlobot_s{i:02d}": {"provider": "dtek", "grp": "14.1", "street": "вул. Т", "house": str(i),
+                                        "lat": 48.50 + i * 0.001, "lon": 35.0} for i in range(n)}
+
+    async def alive(self, sens):
+        for s in sens.values():
+            await db.house_geo_set(s["street"], s["house"], s["lat"], s["lon"])
+        for ch in sens:
+            await db.svitlobot_tg_upsert(ch, "dtek", "14.1", "on", int(time.time()) - 60)
+
+    async def test_pick_list_offset_gives_the_rest(self):
+        import twins
+
+        sens = self.sens()
+        await self.alive(sens)
+        await db.house_geo_set("вул. Дім", "1", 48.50, 35.0)
+        with patch.object(twins, "sensors", return_value=sens):
+            await twins.geo_step()
+            first = await twins.pick_list("вул. Дім", "1", "dtek", time.time())
+            rest = await twins.pick_list("вул. Дім", "1", "dtek", time.time(), offset=8)
+        self.assertEqual([i[0] for i in first + rest], [f"svitlobot_s{i:02d}" for i in range(12)])
+
+    async def test_geo_house_on_demand(self):
+        from unittest.mock import AsyncMock
+
+        import twins
+
+        with patch("address.forward_geocode", AsyncMock(return_value=(48.4, 35.0))) as fg:
+            await twins.geo_house("вул. Микитинська", "14")
+            await twins.geo_house("вул. Микитинська", "14")  # уже є — вдруге не питаємо
+        self.assertEqual(fg.await_count, 1)
+        self.assertEqual((await db.house_geo_get("вул. Микитинська", "14"))["lat"], 48.4)
+
+    def test_kb_has_more_and_back(self):
+        import keyboards as kb
+
+        m = kb.twin_pick_kb([("a", "A", 10)], None, page=1, more=True)
+        cbs = {b.text: b.callback_data for row in m.inline_keyboard for b in row}
+        self.assertEqual(cbs["Ще датчики ➡️"], kb.TwinPage(page=2).pack())
+        self.assertEqual(cbs["⬅️ Ближчі"], kb.TwinPage(page=0).pack())
+
+    async def test_screen_geocodes_and_pages(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+        import twins
+
+        sens = self.sens()
+        await self.alive(sens)
+        await db.set_user(1, street="вул. Дім", house="1", grp="14.1")
+        msg = SimpleNamespace(edit_text=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch.object(twins, "sensors", return_value=sens), \
+                patch("address.forward_geocode", AsyncMock(return_value=(48.511, 35.0))):
+            await handlers.twin_page(cb, kb.TwinPage(page=0))
+            texts0 = [b.text for row in msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+            await handlers.twin_page(cb, kb.TwinPage(page=1))
+            texts1 = [b.text for row in msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertTrue(texts0[0].startswith("Т 11"))  # координати будинку взяли одразу — найближчий перший
+        self.assertIn("Ще датчики ➡️", texts0)
+        self.assertEqual(sum(t.startswith("Т ") for t in texts1), 4)
+
+    async def test_current_twin_always_shown(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+        import twins
+
+        sens = self.sens()
+        await self.alive(sens)
+        await db.set_user(1, street="вул. Дім", house="1", grp="14.1")
+        await db.house_geo_set("вул. Дім", "1", 48.50, 35.0)
+        await twins.set_manual("вул. Дім", "1", "svitlobot_s11")  # далекий, на другій сторінці
+        msg = SimpleNamespace(edit_text=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch.object(twins, "sensors", return_value=sens):
+            await handlers.twin_page(cb, kb.TwinPage(page=0))
+        texts = [b.text for row in msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertTrue(texts[0].startswith("✅ Т 11"))

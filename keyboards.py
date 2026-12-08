@@ -133,10 +133,18 @@ def _dist(m: int | None) -> str:
     return f" · {m} м" if m < 1000 else f" · {m / 1000:.1f} км"
 
 
-def twin_pick_kb(items: list[tuple[str, str, int | None]], current: str | None):
+class TwinPage(CallbackData, prefix="twpg"):
+    page: int
+
+
+def twin_pick_kb(items: list[tuple[str, str, int | None]], current: str | None, page: int = 0, more: bool = False):
     b = InlineKeyboardBuilder()
     for ch, name, dist in items:
         b.button(text=f"{'✅ ' if ch == current else ''}{name}{_dist(dist)}"[:60], callback_data=TwinPick(ch=ch))
+    if more:
+        b.button(text="Ще датчики ➡️", callback_data=TwinPage(page=page + 1))
+    if page:
+        b.button(text="⬅️ Ближчі", callback_data=TwinPage(page=0))
     if current:
         b.button(text="🗑 Прибрати близнюка", callback_data=TwinPick(ch=""))
     b.button(text="⬅️ Налаштування", callback_data=Nav(to="settings"))

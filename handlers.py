@@ -481,14 +481,34 @@ TWIN_TEXT = (
 )
 
 
-async def _twin_screen(cb: CallbackQuery, u: dict):
+async def _twin_screen(cb: CallbackQuery, u: dict, page: int = 0):
     import twins
+    from config import TWIN_PICK_MAX
 
-    items = await twins.pick_list(u["street"], u["house"], u.get("provider") or "dtek", time.time())
-    best = await twins.best_link(u["street"], u["house"])
+    street, num, now, prov = u["street"], u["house"], time.time(), u.get("provider") or "dtek"
+    try:
+        await twins.geo_house(street, num)  # без координат будинку відстаней немає — список був би навмання
+    except Exception as e:
+        log.warning("geo %s %s: %r", street, num, e)
+    best = await twins.best_link(street, num)
     current = best["channel"] if best and best["manual"] else None
+    items = await twins.pick_list(street, num, prov, now, offset=page * TWIN_PICK_MAX, limit=TWIN_PICK_MAX + 1)
+    more = len(items) > TWIN_PICK_MAX
+    items = items[:TWIN_PICK_MAX]
+    if current and page == 0:  # вибраний близнюк завжди першим, навіть далекий
+        mine = [i for i in await twins.pick_list(street, num, prov, now, limit=10**6) if i[0] == current]
+        items = (mine + [i for i in items if i[0] != current])[:TWIN_PICK_MAX]
     await edit(cb, TWIN_TEXT if items else TWIN_TEXT + "\n\nПоки що поруч немає живих датчиків.",
-               kb.twin_pick_kb(items, current))
+               kb.twin_pick_kb(items, current, page, more))
+
+
+@router.callback_query(kb.TwinPage.filter())
+async def twin_page(cb: CallbackQuery, callback_data: kb.TwinPage):
+    u = await db.get_user(cb.from_user.id)
+    if not (u.get("street") and u.get("house")):
+        await _ack(cb)
+        return
+    await _twin_screen(cb, u, max(0, callback_data.page))
 
 
 @router.callback_query(kb.Nav.filter(F.to == "twin"))

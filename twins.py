@@ -396,10 +396,23 @@ async def answer(uid: int, ev: str, v: str, now: float) -> str:
 
 
 # ---------- ручний вибір близнюка ----------
-async def pick_list(street: str, num: str, provider: str, now: float) -> list[tuple[str, str, int | None]]:
-    """Живі датчики того ж постачальника, найближчі першими: [(канал, «Калинова 47», метри або None)]."""
+async def geo_house(street: str, num: str):
+    """Координати будинку одразу (екран вибору близнюка), не чекаючи черги geo_step."""
+    import address
+
+    if await db.house_geo_get(street, num):
+        return
+    found = await address.forward_geocode(street, num)
+    await db.house_geo_set(street, num, *(found or (None, None)))
+
+
+async def pick_list(street: str, num: str, provider: str, now: float, offset: int = 0,
+                    limit: int | None = None) -> list[tuple[str, str, int | None]]:
+    """Живі датчики того ж постачальника, найближчі першими: [(канал, «Калинова 47», метри або None)].
+    Без координат — спершу та сама вулиця, далі за назвою."""
     from config import TWIN_PICK_MAX
 
+    limit = TWIN_PICK_MAX if limit is None else limit
     home = await _coords(street, num)
     items = []
     for ch, s in (await alive_sensors(now)).items():
@@ -407,9 +420,9 @@ async def pick_list(street: str, num: str, provider: str, now: float) -> list[tu
             continue
         there = await _coords(s["street"], s["house"])
         dist = int(distance_m(home, there)) if home and there else None
-        items.append((dist is None, s["street"] != street, dist or 0, ch, sensor_name(s), dist))
+        items.append((dist is None, s["street"] != street, dist or 0, sensor_name(s), ch, dist))
     items.sort()
-    return [(ch, name, dist) for *_, ch, name, dist in items[:TWIN_PICK_MAX]]
+    return [(ch, name, dist) for *_, name, ch, dist in items[offset:offset + limit]]
 
 
 # ---------- звірка зв'язків з історією відключень будинків на сайті ДТЕК ----------
