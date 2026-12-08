@@ -414,3 +414,23 @@ async def history_check(now: float):
             else:
                 await vote(f"dtek:{o['street']}:{o['num']}:{start}", o["street"], o["num"], ch, False)
     await db.kv_set(HIST_KEY, str(last))
+
+
+# ---------- /stats ----------
+async def stats(now: float) -> dict:
+    from datetime import timedelta
+
+    from config import TZ
+
+    by_state = {r["state"]: r["n"] for r in await db._all("SELECT state, COUNT(*) n FROM twin_links GROUP BY state")}
+    users = await db.users_with_address()
+    covered = sum([1 for u in users if await best_link(u["street"], u["house"])])
+    today = datetime.fromtimestamp(now, TZ)
+
+    async def week(name: str) -> int:
+        return sum([int(await db.kv_get(f"stat:{name}:{today - timedelta(days=i):%Y-%m-%d}") or 0) for i in range(7)])
+
+    return {"confirmed": by_state.get("confirmed", 0), "candidate": by_state.get("candidate", 0),
+            "broken": by_state.get("broken", 0), "covered": covered, "with_address": len(users),
+            "pushes_7d": await week("twin_push"), "pushes_confirmed_by_dtek_7d": await week("twin_dtek_confirm"),
+            "polls_sent_7d": await week("twin_poll"), "polls_answered_7d": await week("twin_answer")}

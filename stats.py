@@ -92,6 +92,15 @@ async def build() -> str:
     hist = await _one("SELECT COUNT(*) n FROM outage_log WHERE end_ts>=?", (int(time.time()) - 30 * 86400,))
     lines.append(f"Завершених відключень в історії (місяць): {hist or 0}")
 
+    import twins
+
+    tw = await twins.stats(time.time())
+    lines += ["", "🔗 <b>Датчики-близнюки</b>",
+              f"Зв'язки: підтверджено {tw['confirmed']} · кандидатів {tw['candidate']} · зламано {tw['broken']}",
+              f"Підписників з близнюком: {tw['covered']} з {tw['with_address']}",
+              f"За 7 днів: пушів {tw['pushes_7d']} (ДТЕК потім підтвердив {tw['pushes_confirmed_by_dtek_7d']}) · "
+              f"опитувань {tw['polls_sent_7d']}, відповідей {tw['polls_answered_7d']}"]
+
     lines += ["", "🔌 <b>Джерела</b>"]
     probe = json.loads(await db.kv_get("site_probe") or "null")
     if probe:

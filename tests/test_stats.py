@@ -180,3 +180,22 @@ class ScheduleImageTests(unittest.TestCase):
         self.assertIn("🟥", pic.fallback("x\n" + day_text("1.1", slots, "Сьогодні")))
         self.assertTrue(caption_fits("<b>" + "а" * 1024 + "</b>"))  # теги не рахуються
         self.assertFalse(caption_fits("а" * 1025))
+
+
+class TwinsStatsTests(DbCase):
+    async def test_stats_has_twins_block(self):
+        import twins
+
+        await db.set_user(1, street="вул. Микитинська", house="14", grp="14.1")
+        await db.set_user(2, street="вул. Калинова", house="51", grp="16.1")
+        await twins.set_manual("вул. Микитинська", "14", "svitlobot_kalinova_47")
+        await db.twin_link_put({"street": "вул. Калинова", "num": "51", "channel": "svitlobot_kalinova_47"})
+        await db.bump("twin_push", 4)
+        await db.bump("twin_dtek_confirm", 3)
+        await db.bump("twin_poll", 6)
+        await db.bump("twin_answer", 5)
+        with patch("providers.get_schedule_days", AsyncMock(side_effect=ValueError("down"))):
+            text = await stats.build()
+        for part in ("🔗 <b>Датчики-близнюки</b>", "підтверджено 1 · кандидатів 1 · зламано 0",
+                     "Підписників з близнюком: 1 з 2", "пушів 4 (ДТЕК потім підтвердив 3)", "опитувань 6, відповідей 5"):
+            self.assertIn(part, text)
