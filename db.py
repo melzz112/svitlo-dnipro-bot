@@ -97,6 +97,37 @@ CREATE TABLE IF NOT EXISTS svitlobot_tg(
     changed_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
+-- датчики-близнюки (twins.py): координати адрес будинків (не людей!) — щоб знайти сусідні датчики
+CREATE TABLE IF NOT EXISTS house_geo(
+    street TEXT NOT NULL, num TEXT NOT NULL, lat REAL, lon REAL, ts INTEGER NOT NULL, PRIMARY KEY(street, num)
+);
+-- зв'язок «будинок ↔ датчик, що гасне разом з ним»: candidate -> confirmed -> broken
+CREATE TABLE IF NOT EXISTS twin_links(
+    street TEXT NOT NULL, num TEXT NOT NULL, channel TEXT NOT NULL,
+    agree INTEGER NOT NULL DEFAULT 0, disagree INTEGER NOT NULL DEFAULT 0, miss_streak INTEGER NOT NULL DEFAULT 0,
+    manual INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'candidate', updated_at INTEGER,
+    PRIMARY KEY(street, num, channel)
+);
+CREATE INDEX IF NOT EXISTS twin_links_channel ON twin_links(channel);
+-- один голос будинку на одну подію датчика (event = «канал:час зміни» або «dtek:вулиця:будинок:початок»)
+CREATE TABLE IF NOT EXISTS twin_votes(
+    event TEXT NOT NULL, street TEXT NOT NULL, num TEXT NOT NULL, channel TEXT NOT NULL, vote INTEGER NOT NULL,
+    ts INTEGER NOT NULL, PRIMARY KEY(event, street, num)
+);
+CREATE TABLE IF NOT EXISTS twin_polls(
+    uid INTEGER NOT NULL, event TEXT NOT NULL, street TEXT NOT NULL, num TEXT NOT NULL, channel TEXT NOT NULL,
+    message_id INTEGER, ts INTEGER NOT NULL, PRIMARY KEY(uid, event)
+);
+-- історія змін стану кожного датчика (пише userbot)
+CREATE TABLE IF NOT EXISTS sensor_events(
+    channel TEXT NOT NULL, status TEXT NOT NULL, ts INTEGER NOT NULL, PRIMARY KEY(channel, ts)
+);
+-- історія відключень кожного будинку з сайту ДТЕК (без «за графіком»)
+CREATE TABLE IF NOT EXISTS house_outages(
+    street TEXT NOT NULL, num TEXT NOT NULL, kind TEXT NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER,
+    src TEXT NOT NULL DEFAULT 'dtek', PRIMARY KEY(street, num, start_ts)
+);
+CREATE INDEX IF NOT EXISTS house_outages_end ON house_outages(end_ts);
 """
 
 # (таблиця, колонка, default) — додаються до існуючої БД
@@ -780,3 +811,103 @@ async def svitlobot_tg_upsert(channel: str, provider: str | None, grp: str | Non
 async def svitlobot_tg_all() -> list[dict]:
     return await _all(
         "SELECT * FROM svitlobot_tg WHERE status != '' AND provider IS NOT NULL AND grp IS NOT NULL")
+
+
+# --- датчики-близнюки (twins.py) ---
+async def house_geo_get(street: str, num: str) -> dict | None:
+    rows = await _all("SELECT * FROM house_geo WHERE street=? AND num=?", (street, num))
+    return rows[0] if rows else None
+
+
+async def house_geo_set(street: str, num: str, lat: float | None, lon: float | None):
+    await _exec("INSERT OR REPLACE INTO house_geo(street, num, lat, lon, ts) VALUES(?,?,?,?,?)",
+                (street, num, lat, lon, int(time.time())))
+
+
+async def twin_link_get(street: str, num: str, channel: str) -> dict | None:
+    rows = await _all("SELECT * FROM twin_links WHERE street=? AND num=? AND channel=?", (street, num, channel))
+    return rows[0] if rows else None
+
+
+async def twin_link_put(row: dict):
+    await _exec(
+        "INSERT OR REPLACE INTO twin_links(street, num, channel, agree, disagree, miss_streak, manual, state, "
+        "updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        (row["street"], row["num"], row["channel"], row.get("agree", 0), row.get("disagree", 0),
+         row.get("miss_streak", 0), row.get("manual", 0), row.get("state", "candidate"), int(time.time())))
+
+
+async def twin_links_for_house(street: str, num: str) -> list[dict]:
+    return await _all("SELECT * FROM twin_links WHERE street=? AND num=?", (street, num))
+
+
+async def twin_links_for_channel(channel: str) -> list[dict]:
+    return await _all("SELECT * FROM twin_links WHERE channel=?", (channel,))
+
+
+async def twin_vote_add(event: str, street: str, num: str, channel: str, vote: int) -> bool:
+    """False — цей будинок уже голосував за цю подію (один голос на будинок на подію)."""
+    try:
+        await _exec("INSERT INTO twin_votes(event, street, num, channel, vote, ts) VALUES(?,?,?,?,?,?)",
+                    (event, street, num, channel, int(vote), int(time.time())))
+        return True
+    except aiosqlite.IntegrityError:
+        return False
+
+
+async def twin_poll_add(uid: int, event: str, street: str, num: str, channel: str, message_id: int | None):
+    await _exec("INSERT OR REPLACE INTO twin_polls(uid, event, street, num, channel, message_id, ts) "
+                "VALUES(?,?,?,?,?,?,?)", (uid, event, street, num, channel, message_id, int(time.time())))
+
+
+async def twin_poll_get(uid: int, event: str) -> dict | None:
+    rows = await _all("SELECT * FROM twin_polls WHERE uid=? AND event=?", (uid, event))
+    return rows[0] if rows else None
+
+
+async def twin_polls_today(uid: int, since_ts: float) -> int:
+    rows = await _all("SELECT COUNT(*) c FROM twin_polls WHERE uid=? AND ts>=?", (uid, int(since_ts)))
+    return rows[0]["c"]
+
+
+async def twin_polls_for_event_house(event: str, street: str, num: str) -> int:
+    rows = await _all("SELECT COUNT(*) c FROM twin_polls WHERE event=? AND street=? AND num=?", (event, street, num))
+    return rows[0]["c"]
+
+
+async def sensor_event_add(channel: str, status: str, ts: int):
+    await _exec("INSERT OR REPLACE INTO sensor_events(channel, status, ts) VALUES(?,?,?)", (channel, status, int(ts)))
+
+
+async def sensor_events_between(channel: str, t0: float, t1: float) -> list[dict]:
+    return await _all("SELECT * FROM sensor_events WHERE channel=? AND ts>=? AND ts<=? ORDER BY ts",
+                      (channel, int(t0), int(t1)))
+
+
+async def house_outage_open(street: str, num: str, kind: str, start_ts: int):
+    """Відкрите відключення будинку вже є — нове не відкриваємо."""
+    if await _all("SELECT 1 FROM house_outages WHERE street=? AND num=? AND end_ts IS NULL", (street, num)):
+        return
+    await _exec("INSERT OR IGNORE INTO house_outages(street, num, kind, start_ts) VALUES(?,?,?,?)",
+                (street, num, kind, int(start_ts)))
+
+
+async def house_outage_close(street: str, num: str, end_ts: int):
+    await _exec("UPDATE house_outages SET end_ts=? WHERE street=? AND num=? AND end_ts IS NULL",
+                (int(end_ts), street, num))
+
+
+async def house_outages_closed_since(ts: float) -> list[dict]:
+    return await _all("SELECT * FROM house_outages WHERE end_ts IS NOT NULL AND end_ts>=? ORDER BY end_ts", (int(ts),))
+
+
+async def twin_cleanup(now: float):
+    from config import TWIN_HISTORY_DAYS
+
+    old = int(now - TWIN_HISTORY_DAYS * 86400)
+    async with aiosqlite.connect(DB_PATH) as conn:
+        await conn.execute("DELETE FROM sensor_events WHERE ts<?", (old,))
+        await conn.execute("DELETE FROM house_outages WHERE COALESCE(end_ts, start_ts)<?", (old,))
+        await conn.execute("DELETE FROM twin_votes WHERE ts<?", (old,))
+        await conn.execute("DELETE FROM twin_polls WHERE ts<?", (old,))
+        await conn.commit()

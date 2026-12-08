@@ -1,0 +1,55 @@
+"""Датчики-близнюки: дім без датчика ↔ сусідній датчик Світлобота, який гасне разом з ним."""
+import time
+import unittest
+
+import db
+
+DAY = 86400
+
+
+class TwinDbTests(unittest.IsolatedAsyncioTestCase):
+    async def test_twin_vote_once_per_house(self):
+        self.assertTrue(await db.twin_vote_add("svitlobot_kalinova_47:100", "вул. Калинова", "14", "svitlobot_kalinova_47", 1))
+        self.assertFalse(await db.twin_vote_add("svitlobot_kalinova_47:100", "вул. Калинова", "14", "svitlobot_kalinova_47", 0))
+        # інший будинок на ту ж подію — свій голос
+        self.assertTrue(await db.twin_vote_add("svitlobot_kalinova_47:100", "вул. Калинова", "16", "svitlobot_kalinova_47", 1))
+
+    async def test_twin_link_roundtrip(self):
+        await db.twin_link_put({"street": "вул. Нікітіна", "num": "14", "channel": "svitlobot_kalinova_47",
+                                "agree": 2, "disagree": 1, "miss_streak": 0, "manual": 0, "state": "candidate"})
+        got = await db.twin_link_get("вул. Нікітіна", "14", "svitlobot_kalinova_47")
+        self.assertEqual((got["agree"], got["disagree"], got["state"]), (2, 1, "candidate"))
+        await db.twin_link_put({**got, "agree": 3, "state": "confirmed"})
+        self.assertEqual([r["state"] for r in await db.twin_links_for_house("вул. Нікітіна", "14")], ["confirmed"])
+        self.assertEqual(len(await db.twin_links_for_channel("svitlobot_kalinova_47")), 1)
+
+    async def test_twin_cleanup_drops_old(self):
+        now = int(time.time())
+        await db.sensor_event_add("ch", "off", now - 91 * DAY)
+        await db.sensor_event_add("ch", "on", now - DAY)
+        await db.house_outage_open("вул. А", "1", "emergency", now - 91 * DAY)
+        await db.house_outage_close("вул. А", "1", now - 91 * DAY + 3600)
+        await db.twin_cleanup(now)
+        self.assertEqual([e["status"] for e in await db.sensor_events_between("ch", 0, now)], ["on"])
+        self.assertEqual(await db.house_outages_closed_since(0), [])
+
+    async def test_house_outage_open_close(self):
+        await db.house_outage_open("вул. А", "1", "emergency", 1000)
+        await db.house_outage_close("вул. А", "1", 5000)
+        rows = await db.house_outages_closed_since(4000)
+        self.assertEqual([(r["start_ts"], r["end_ts"], r["kind"]) for r in rows], [(1000, 5000, "emergency")])
+
+    async def test_twin_polls_counters(self):
+        now = int(time.time())
+        await db.twin_poll_add(1, "ch:1", "вул. А", "1", "ch", 55)
+        await db.twin_poll_add(2, "ch:1", "вул. А", "1", "ch", 56)
+        self.assertEqual(await db.twin_polls_today(1, now - DAY), 1)
+        self.assertEqual(await db.twin_polls_for_event_house("ch:1", "вул. А", "1"), 2)
+        self.assertEqual((await db.twin_poll_get(2, "ch:1"))["message_id"], 56)
+
+    async def test_house_geo_roundtrip(self):
+        await db.house_geo_set("вул. А", "1", 48.4, 35.0)
+        await db.house_geo_set("вул. Б", "2", None, None)
+        self.assertEqual((await db.house_geo_get("вул. А", "1"))["lat"], 48.4)
+        self.assertIsNone((await db.house_geo_get("вул. Б", "2"))["lat"])
+        self.assertIsNone(await db.house_geo_get("вул. В", "3"))

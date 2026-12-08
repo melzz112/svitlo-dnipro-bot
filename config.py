@@ -139,3 +139,25 @@ SVITLOBOT_CITY_FILTER = os.getenv("SVITLOBOT_CITY_FILTER", "Дніпро")
 SVITLOBOT_MIN_SENSORS = int(os.getenv("SVITLOBOT_MIN_SENSORS") or 2)
 SVITLOBOT_ON_THRESHOLD = float(os.getenv("SVITLOBOT_ON_THRESHOLD") or 0.65)
 SVITLOBOT_OFF_THRESHOLD = float(os.getenv("SVITLOBOT_OFF_THRESHOLD") or 0.35)
+
+# --- Датчики-близнюки (twins.py): будинок без датчика ↔ сусідній датчик Світлобота, що гасне разом з ним ---
+def _i(name: str, default: int) -> int:
+    return int(os.getenv(name) or default)
+
+
+TWIN_NEAR_M = _i("TWIN_NEAR_M", 500)  # «поруч» — будинки ближче за стільки метрів (без координат — та сама вулиця)
+TWIN_CONFIRM_AGREE = _i("TWIN_CONFIRM_AGREE", 3)  # стільки різних подій збіглося -> зв'язок підтверджено
+TWIN_CONFIRM_RATIO = float(os.getenv("TWIN_CONFIRM_RATIO") or 0.8)
+TWIN_BREAK_RATIO = float(os.getenv("TWIN_BREAK_RATIO") or 0.6)
+TWIN_BREAK_STREAK = _i("TWIN_BREAK_STREAK", 2)  # стільки розбіжностей поспіль -> зв'язок зламано
+TWIN_POLLS_PER_DAY = _i("TWIN_POLLS_PER_DAY", 2)  # опитувань на людину за добу
+TWIN_POLL_MAX_HOUSES = _i("TWIN_POLL_MAX_HOUSES", 20)  # будинків на одну подію датчика
+TWIN_POLL_PER_HOUSE = _i("TWIN_POLL_PER_HOUSE", 2)  # мешканців одного будинку на одну подію
+TWIN_EVENT_MAX_AGE_SEC = _i("TWIN_EVENT_MAX_AGE_SEC", 900)  # старіші зміни датчика (рестарт, бекфіл) — без пушів
+TWIN_SETTLE_SEC = _i("TWIN_SETTLE_SEC", 60)  # стан датчика має протриматися стільки, щоб не реагувати на «блимання»
+TWIN_VOTE_WINDOW_SEC = _i("TWIN_VOTE_WINDOW_SEC", 1800)  # відповідь на опитування приймаємо стільки після події
+TWIN_MATCH_WINDOW_SEC = _i("TWIN_MATCH_WINDOW_SEC", 5400)  # початок за ДТЕК і за датчиком ±90 хв — те саме відключення
+TWIN_WAIT_SENSOR_MAX_SEC = _i("TWIN_WAIT_SENSOR_MAX_SEC", 10800)  # ДТЕК каже «дали», датчик ні — чекаємо не довше
+TWIN_EARLY_ON_MIN = _i("TWIN_EARLY_ON_MIN", 20)  # «дали» під час планового — пуш, лише якщо до кінця слоту ≥ стільки хв
+TWIN_HISTORY_DAYS = _i("TWIN_HISTORY_DAYS", 90)
+TWIN_PICK_MAX = _i("TWIN_PICK_MAX", 8)  # датчиків у ручному виборі
