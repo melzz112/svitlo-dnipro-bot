@@ -541,6 +541,9 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
             out.append((u["id"], f"ℹ️ За даними ДТЕК твій будинок ({street}, {num}) тепер у групі <b>{h.groups[0]}</b> "
                                  f"({was}). Я оновив групу в налаштуваннях.", "info"))
         prev = json.loads(await db.kv_get(f"house:{u['id']}") or "null")
+        twin = (prev or {}).get("src", "").startswith("twin")  # відключення відкрив датчик-близнюк (twins.py)
+        if off and not prev and await _twin_already_closed(u["id"], h.start):
+            continue  # ДТЕК із запізненням показав те, що близнюк уже відкрив і закрив
         if off:
             await log_outage(u["id"], True, h.start)
             # порівнюємо з часом, який людина бачила в останньому пуші: дрібні зсуви по 20 хв не губляться
@@ -550,6 +553,9 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
             mode = "upd"
             if not prev:
                 head, told, mode = "У твоєму будинку зараз немає світла", h.end, "off"
+            elif twin and prev.get("src") == "twin":
+                head, told = "Сайт ДТЕК підтвердив відключення у твоєму будинку", h.end
+                await db.bump("twin_dtek_confirm")
             elif h.end and told and _shift_min(h.end, told) >= SHIFT_MIN:
                 ext += 1
                 head = "Відключення у твоєму будинку продовжено" + (f" (вже {ext}-й раз)" if ext >= 2 else "")
@@ -568,12 +574,18 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
                     log.warning("прогноз %s: %r", street, e)
                     fc = None
                 out.append((u["id"], _house_off_text(street, num, h, head, hist, fc), mode))
+            keep = {"src": "twin+dtek", "channel": prev["channel"], "event": prev.get("event"),
+                    "start_ts": prev.get("start_ts")} if twin else {}
             await db.kv_set(f"house:{u['id']}", json.dumps(
-                {"start": h.start, "end": h.end, "told": told, "ext": ext, "miss": 0, "hist": hist[-5:]},
+                {"start": h.start, "end": h.end, "told": told, "ext": ext, "miss": 0, "hist": hist[-5:], **keep},
                 ensure_ascii=False))
             continue
         if not prev:
+            if await db.kv_get(f"twin_closed:{u['id']}"):
+                await db.kv_set(f"twin_closed:{u['id']}", "")  # ДТЕК теж чистий — те відключення завершене всюди
             continue
+        if twin and await _twin_holds(u, prev, street, num, now):
+            continue  # датчик-близнюк ще «без світла» — «дали» скаже він, а не ДТЕК
         miss = prev.get("miss", 0) + 1
         if miss < END_MISSES:
             await db.kv_set(f"house:{u['id']}", json.dumps({**prev, "miss": miss}))
@@ -585,6 +597,37 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
                                  "<i>За даними сайту ДТЕК. Якщо світла ще немає — натисни «🙋 У мене є / нема світла».</i>",
                         "on"))
     return out
+
+
+async def _twin_already_closed(uid: int, start: str) -> bool:
+    """ДТЕК показує відключення, яке близнюк уже закрив (те саме: почалось до кінця за близнюком + 90 хв)."""
+    import db
+    from config import TWIN_MATCH_WINDOW_SEC
+
+    closed = json.loads(await db.kv_get(f"twin_closed:{uid}") or "null")
+    if not closed:
+        return False
+    began = dt_ts(start) or int(time.time())
+    return closed["start_ts"] - TWIN_MATCH_WINDOW_SEC <= began <= closed["end_ts"] + TWIN_MATCH_WINDOW_SEC
+
+
+async def _twin_holds(u: dict, prev: dict, street: str, num: str, now: int) -> bool:
+    """ДТЕК уже чистий, а датчик-близнюк ще «нема» -> чекаємо датчик, але не довше TWIN_WAIT_SENSOR_MAX_SEC;
+    потім закриваємо за ДТЕК, а зв'язку — голос «не збіглося»."""
+    import db
+    import twins
+    from config import TWIN_WAIT_SENSOR_MAX_SEC
+
+    rows = await db._all("SELECT status FROM svitlobot_tg WHERE channel=?", (prev.get("channel"),))
+    if not rows or rows[0]["status"] != "off":
+        return False
+    since = prev.get("dtek_clean_ts") or now
+    if now - since <= TWIN_WAIT_SENSOR_MAX_SEC:
+        if not prev.get("dtek_clean_ts"):
+            await db.kv_set(f"house:{u['id']}", json.dumps({**prev, "dtek_clean_ts": now}, ensure_ascii=False))
+        return True
+    await twins.vote(f"dtek:{street}:{num}:{prev.get('start_ts')}", street, num, prev["channel"], False)
+    return False
 
 
 # ---------- журнал відключень будинку: «скільки без світла сьогодні / за тиждень» ----------

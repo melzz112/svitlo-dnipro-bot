@@ -712,6 +712,8 @@ async def svitlobot_check(bot: Bot):
         text = svitlobot.notify_text(c, db.PROVIDER_NAME[c.provider]) + "\n\n<i>За даними датчиків Світлобота</i>"
         for u in users:
             if u["grp"] == c.grp and _prov(u) == c.provider:
+                if await db.kv_get(f"house:{u['id']}"):
+                    continue  # про свій будинок людина вже знає (близнюк чи сайт ДТЕК) — групою не дублюємо
                 await _send(bot, u["id"], text, cat=("group", "off" if c.state == svitlobot.OFF else "on"))
                 await asyncio.sleep(0.05)
 

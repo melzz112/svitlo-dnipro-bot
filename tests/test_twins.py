@@ -592,3 +592,108 @@ class TwinVoteHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(msg.edit_text.call_args.kwargs["reply_markup"])
         longest = max(SENS | {"svitlobot_HeroyvRytuvalnikiv35": 0}, key=len)
         self.assertLessEqual(len(kb.TwinVote(ev=f"{longest}@{ts}", v="away").pack()), 64)  # ліміт Telegram
+
+
+class TwinVsDtekTests(unittest.IsolatedAsyncioTestCase):
+    """Спека п. 5а: при підтвердженому близнюку пріоритет у датчика; ДТЕК лише доповнює."""
+    ST, NUM = "вул. Микитинська", "14"
+
+    async def asyncSetUp(self):
+        import twins
+
+        self.p = patch("twins.sensors", return_value=SENS)
+        self.p.start()
+        await db.set_user(1, street=self.ST, house=self.NUM, grp="14.1")
+        await twins.set_manual(self.ST, self.NUM, CH)
+        self.now = int(time.time()) // 60 * 60
+
+    async def asyncTearDown(self):
+        self.p.stop()
+
+    def fmt(self, ts):
+        return datetime.fromtimestamp(ts, TZ).strftime("%H:%M %d.%m.%Y")
+
+    async def site(self, kind=None, start=None, end=None):
+        import dtek_site
+
+        h = dtek_site.House(self.ST, self.NUM, ["14.1"], kind, "", self.fmt(start) if start else "",
+                            self.fmt(end) if end else "")
+        return await dtek_site.apply_users(dtek_site.Probe([h]), await db.users_with_address())
+
+    async def twin_open(self, start):
+        await db.kv_set("house:1", json.dumps({"src": "twin", "channel": CH, "event": f"{CH}:{start}",
+                                               "start_ts": start, "start": "", "end": "", "told": "", "ext": 0,
+                                               "miss": 0, "hist": []}))
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "off", start)
+
+    async def test_dtek_confirms_twin_outage_edits_same_message(self):
+        await self.twin_open(self.now - 3600)
+        out = await self.site("emergency", self.now - 3500, self.now + 7200)
+        self.assertEqual([(uid, mode) for uid, _, mode in out], [(1, "upd")])
+        self.assertIn("ДТЕК підтвердив", out[0][1])
+        rec = json.loads(await db.kv_get("house:1"))
+        self.assertEqual((rec["src"], rec["channel"]), ("twin+dtek", CH))
+
+    async def test_dtek_clean_does_not_close_twin_outage(self):
+        await self.twin_open(self.now - 600)
+        for _ in range(3):
+            self.assertEqual(await self.site(), [])
+        self.assertTrue(await db.kv_get("house:1"))
+
+    async def test_dtek_late_same_outage_after_twin_on_silent(self):
+        await db.kv_set("twin_closed:1", json.dumps({"start_ts": self.now - 7200, "end_ts": self.now - 1800}))
+        out = await self.site("emergency", self.now - 6000, self.now + 3600)  # ДТЕК лише зараз показав те саме
+        self.assertEqual(out, [])
+        self.assertFalse(await db.kv_get("house:1"))
+        await self.site()  # ДТЕК очистив будинок — пам'ять про закрите прибираємо
+        self.assertFalse(await db.kv_get("twin_closed:1"))
+
+    async def test_dtek_new_outage_after_window_pushes(self):
+        await db.kv_set("twin_closed:1", json.dumps({"start_ts": self.now - 6 * 3600, "end_ts": self.now - 5 * 3600}))
+        out = await self.site("emergency", self.now - 600, self.now + 3600)
+        self.assertEqual([mode for _, _, mode in out], ["off"])
+
+    async def test_sensor_stuck_off_closes_by_dtek_after_3h(self):
+        await self.twin_open(self.now - 5 * 3600)
+        with patch("time.time", return_value=self.now):
+            self.assertEqual(await self.site(), [])  # ДТЕК чистий, датчик «нема» — чекаємо
+        with patch("time.time", return_value=self.now + 3 * 3600 + 60):
+            await self.site()
+            out = await self.site()
+        self.assertEqual([mode for _, _, mode in out], ["on"])
+        self.assertEqual((await db.twin_link_get(self.ST, self.NUM, CH))["disagree"], 1)
+
+    async def test_group_push_skipped_when_house_open(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import notifier
+        import svitlobot
+
+        await db.set_user(2, grp="14.1")
+        await db.kv_set("house:1", '{"src": "twin"}')
+        change = SimpleNamespace(provider="dtek", grp="14.1", state=svitlobot.OFF, stat=SimpleNamespace(on=0, alive=4))
+        bot = AsyncMock()
+        with patch("svitlobot.fetch_points", AsyncMock(return_value=[])), \
+                patch("svitlobot.apply", AsyncMock(return_value=[change])), \
+                patch("svitlobot.notify_text", return_value="група"), \
+                patch.object(notifier, "_svb_next", 0):
+            await notifier.svitlobot_check(bot)
+        self.assertEqual([c.args[0] for c in bot.send_message.call_args_list], [2])
+
+    async def test_restart_twin_on_replies_to_same_message(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import notifier
+
+        bot = AsyncMock()
+        bot.send_message.return_value = SimpleNamespace(message_id=77)
+        import twins
+
+        push = twins.Push(1, self.ST, self.NUM, CH, "off")
+        await notifier._twin_push(bot, push, {"event": f"{CH}:{self.now}", "ts": self.now}, "Калинова 47")
+        # «рестарт»: у пам'яті процесу нічого, лише kv
+        await notifier._twin_push(bot, twins.Push(1, self.ST, self.NUM, CH, "on"),
+                                  {"event": f"{CH}:{self.now + 600}", "ts": self.now + 600}, "Калинова 47")
+        self.assertEqual(bot.send_message.call_args_list[-1].kwargs.get("reply_to_message_id"), 77)
