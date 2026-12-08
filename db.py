@@ -854,7 +854,8 @@ async def svitlobot_tg_upsert(channel: str, provider: str | None, grp: str | Non
         await conn.execute(
             "INSERT INTO svitlobot_tg(channel, provider, grp, status, changed_at, updated_at) "
             "VALUES(?,?,?,?,?,?) ON CONFLICT(channel) DO UPDATE SET "
-            "status=excluded.status, changed_at=excluded.changed_at, updated_at=excluded.updated_at",
+            "status=excluded.status, changed_at=excluded.changed_at, updated_at=excluded.updated_at, "
+            "provider=COALESCE(excluded.provider, provider), grp=COALESCE(excluded.grp, grp)",
             (channel, provider, grp, status, changed_at, int(time.time())))
         await conn.commit()
     return prev[0]["status"] if prev else None

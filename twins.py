@@ -209,7 +209,14 @@ class Poll:
 SEEN_KEY = "twin_seen"  # {канал: останній оброблений стан}
 
 
-async def pending_events(now: float) -> list[dict]:
+async def mark_seen(ev: dict):
+    """Подію з pending_events(commit=False) оброблено — більше не повертати."""
+    seen = json.loads(await db.kv_get(SEEN_KEY) or "{}")
+    seen[ev["channel"]] = ev["status"]
+    await db.kv_set(SEEN_KEY, json.dumps(seen))
+
+
+async def pending_events(now: float, commit: bool = True) -> list[dict]:
     """Зміни датчиків, на які пора реагувати: стан протримався TWIN_SETTLE_SEC («блимання» не рахуємо) і не старший
     за TWIN_EVENT_MAX_AGE_SEC (після рестарту старе лише запам'ятовуємо). Новий датчик / перший запуск — без подій."""
     from config import TWIN_EVENT_MAX_AGE_SEC, TWIN_SETTLE_SEC
@@ -229,9 +236,12 @@ async def pending_events(now: float) -> list[dict]:
         age = now - r["changed_at"]
         if age < TWIN_SETTLE_SEC:
             continue
-        seen[ch] = st
-        if age <= TWIN_EVENT_MAX_AGE_SEC:
-            out.append({"event": f"{ch}:{r['changed_at']}", "channel": ch, "status": st, "ts": r["changed_at"]})
+        if age > TWIN_EVENT_MAX_AGE_SEC:
+            seen[ch] = st  # застаріле лише запам'ятовуємо
+            continue
+        if commit:
+            seen[ch] = st
+        out.append({"event": f"{ch}:{r['changed_at']}", "channel": ch, "status": st, "ts": r["changed_at"]})
     await db.kv_set(SEEN_KEY, json.dumps(seen))
     return out
 
@@ -258,9 +268,17 @@ def _quiet_now(user: dict, now: float) -> bool:
     return bool(user.get("quiet")) and _quiet_hour(datetime.fromtimestamp(now, TZ).hour)
 
 
+def _rec_start(rec: dict, now: float) -> float:
+    """Початок відкритого відключення будинку з kv house:{uid}."""
+    from dtek_site import dt_ts
+
+    return rec.get("start_ts") or dt_ts(rec.get("start") or "") or now
+
+
 async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tuple[list[Push], list[Poll]]:
     """Що робити зі зміною датчика (без Telegram): кому пуш від близнюка, кого опитати. Правила — спека п. 4, 6."""
-    from config import TWIN_EARLY_ON_MIN, TWIN_POLL_MAX_HOUSES, TWIN_POLL_PER_HOUSE, TWIN_POLLS_PER_DAY
+    from config import (TWIN_EARLY_ON_MIN, TWIN_MATCH_WINDOW_SEC, TWIN_POLL_MAX_HOUSES, TWIN_POLL_PER_HOUSE,
+                        TWIN_POLLS_PER_DAY)
 
     ch, status = ev["channel"], ev["status"]
     sensor = sensors().get(ch)
@@ -272,24 +290,30 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
     alive = ch in await alive_sensors(now)
     pushes: list[Push] = []
     by_house: dict[tuple[str, str], list[dict]] = {}
+    links: dict[tuple[str, str], dict | None] = {}
     for u in users:
         street, num, prov = u.get("street") or "", u.get("house") or "", u.get("provider") or "dtek"
         if not street or not num or not u.get("notify_on", 1):
             continue
-        link = await best_link(street, num)
+        if (street, num) not in links:
+            links[street, num] = await best_link(street, num)
+        link = links[street, num]
         mine = bool(link and link["channel"] == ch)
         slot = _off_slot(sch, prov, u.get("grp"), h)
+        rec = json.loads(await db.kv_get(f"house:{u['id']}") or "null")
         if status == "on":
-            if mine and (await db.kv_get(f"house:{u['id']}")
-                         or (slot and (slot.end - h) * 60 >= TWIN_EARLY_ON_MIN)):
+            ours = bool(rec) and str(rec.get("src", "")).startswith("twin") and rec.get("channel") == ch
+            if mine and (ours or (not rec and slot and (slot.end - h) * 60 >= TWIN_EARLY_ON_MIN)):
                 pushes.append(Push(u["id"], street, num, ch, "on"))
             continue
         if slot:
             continue  # будинок зараз без світла за графіком — збіг нічого не скаже
         if mine:
-            if not await db.kv_get(f"house:{u['id']}"):
+            if not rec:
                 pushes.append(Push(u["id"], street, num, ch, "off"))
             continue
+        if rec and _rec_start(rec, now) < ev["ts"] - TWIN_MATCH_WINDOW_SEC:
+            continue  # у будинку вже давно нема світла — «теж нема» нічого не скаже про цей датчик
         mute = set(filter(None, (u.get("mute") or "").split(",")))
         if not alive or mute & {"house", "poll"} or _quiet_now(u, now):
             continue

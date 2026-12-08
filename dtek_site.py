@@ -629,8 +629,9 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
                 ensure_ascii=False))
             continue
         if not prev:
-            if await db.kv_get(f"twin_closed:{u['id']}"):
-                await db.kv_set(f"twin_closed:{u['id']}", "")  # ДТЕК теж чистий — те відключення завершене всюди
+            closed = json.loads(await db.kv_get(f"twin_closed:{u['id']}") or "null")
+            if closed and now - closed["end_ts"] > TWIN_CLOSED_KEEP_SEC:
+                await db.kv_set(f"twin_closed:{u['id']}", "")  # ДТЕК так і не показав те відключення — забуваємо
             continue
         if twin and await _twin_holds(u, prev, street, num, now):
             continue  # датчик-близнюк ще «без світла» — «дали» скаже він, а не ДТЕК
@@ -645,6 +646,9 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
                                  "<i>За даними сайту ДТЕК. Якщо світла ще немає — натисни «🙋 У мене є / нема світла».</i>",
                         "on"))
     return out
+
+
+TWIN_CLOSED_KEEP_SEC = 6 * 3600  # скільки пам'ятати закрите близнюком: ДТЕК може показати його із запізненням
 
 
 async def _twin_already_closed(uid: int, start: str) -> bool:
@@ -666,9 +670,11 @@ async def _twin_holds(u: dict, prev: dict, street: str, num: str, now: int) -> b
     import twins
     from config import TWIN_WAIT_SENSOR_MAX_SEC
 
-    rows = await db._all("SELECT status FROM svitlobot_tg WHERE channel=?", (prev.get("channel"),))
+    rows = await db._all("SELECT status, changed_at FROM svitlobot_tg WHERE channel=?", (prev.get("channel"),))
     if not rows or rows[0]["status"] != "off":
         return False
+    if prev.get("src") == "twin":  # ДТЕК цього відключення ще не показував — «дали» скаже датчик
+        return now - rows[0]["changed_at"] <= twins.DEAD_OFF_SEC
     since = prev.get("dtek_clean_ts") or now
     if now - since <= TWIN_WAIT_SENSOR_MAX_SEC:
         if not prev.get("dtek_clean_ts"):

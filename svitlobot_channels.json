@@ -259,8 +259,8 @@
     "lon": 35.0207
   },
   "svitlobot_Inzhenerna3": {
-    "provider": "cek",
-    "grp": "1.1",
+    "provider": "dtek",
+    "grp": "15.1",
     "street": "вул. Інженерна",
     "house": "3",
     "lat": 48.4084,

@@ -782,27 +782,38 @@ async def twin_check(bot: Bot, now: float | None = None):
         await db.kv_set(row["k"], "")
         for u in await db._all("SELECT id FROM users WHERE street=? AND house=?", (street, num)):
             await _send(bot, u["id"], twins.broke_manual_text(name), cat=("house", None))
-    events = await twins.pending_events(now)
+    events = await twins.pending_events(now, commit=False)  # оброблені позначаємо по одній, нижче
     if not events:
         return
     sch = {p: await get_schedule(provider=p) for p in db.PROVIDERS}
     users = await db.users_with_address()
     for ev in events:
-        pushes, polls = await twins.plan_event(ev, now, sch, users)
-        name = twins.sensor_name(twins.sensors()[ev["channel"]])
-        for p in pushes:
-            await _twin_push(bot, p, ev, name)
-        for p in polls:
-            try:
-                msg = await bot.send_message(p.uid, twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
-            except TelegramForbiddenError:
-                await db.set_user(p.uid, notify_on=0)
-                continue
-            except Exception as e:
-                log.warning("twin poll %s: %r", p.uid, e)
-                continue
-            await db.twin_poll_add(p.uid, ev["event"], p.street, p.num, p.channel, getattr(msg, "message_id", None))
-            await db.bump("twin_poll")
+        try:
+            await _twin_event(bot, ev, now, sch, users)
+        except Exception as e:  # одна подія не валить решту; не позначена — спробуємо на наступному такті
+            log.warning("twin event %s: %r", ev["event"], e)
+            continue
+        await twins.mark_seen(ev)
+
+
+async def _twin_event(bot: Bot, ev: dict, now: float, sch: dict, users: list[dict]):
+    import twins
+
+    pushes, polls = await twins.plan_event(ev, now, sch, users)
+    name = twins.sensor_name(twins.sensors()[ev["channel"]])
+    for p in pushes:
+        await _twin_push(bot, p, ev, name)
+    for p in polls:
+        try:
+            msg = await bot.send_message(p.uid, twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
+        except TelegramForbiddenError:
+            await db.set_user(p.uid, notify_on=0)
+            continue
+        except Exception as e:
+            log.warning("twin poll %s: %r", p.uid, e)
+            continue
+        await db.twin_poll_add(p.uid, ev["event"], p.street, p.num, p.channel, getattr(msg, "message_id", None))
+        await db.bump("twin_poll")
 
 
 async def _twin_push(bot: Bot, p, ev: dict, name: str):
@@ -845,11 +856,19 @@ async def twin_history(bot: Bot):
     await db.twin_cleanup(now)
 
 
+_twin_geo_next = 0.0
+
+
 async def twin_geo(bot: Bot):
-    """Координати адрес датчиків і будинків підписників — по одній за такт (Nominatim: ≤1 запит/с)."""
+    """Координати адрес датчиків і будинків підписників — по одній за такт (Nominatim: ≤1 запит/с).
+    Нема чого геокодувати — 10 хв не перевіряємо."""
+    global _twin_geo_next
     import twins
 
-    await twins.geo_step()
+    if time.monotonic() < _twin_geo_next:
+        return
+    if not await twins.geo_step():
+        _twin_geo_next = time.monotonic() + 600
 
 
 async def loop(bot: Bot, every=60):
