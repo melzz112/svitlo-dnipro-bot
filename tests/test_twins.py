@@ -53,3 +53,31 @@ class TwinDbTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await db.house_geo_get("вул. А", "1"))["lat"], 48.4)
         self.assertIsNone((await db.house_geo_get("вул. Б", "2"))["lat"])
         self.assertIsNone(await db.house_geo_get("вул. В", "3"))
+
+
+class SensorAddressTests(unittest.TestCase):
+    def test_slug_address(self):
+        import twins
+
+        self.assertEqual(twins.slug_address("svitlobot_kalinova_47"), ("kalinova", "47"))
+        self.assertEqual(twins.slug_address("svitlobot_ProspektMyru51"), ("prospekt myru", "51"))
+        self.assertEqual(twins.slug_address("svitlobot_Kalynova_11b"), ("kalynova", "11b"))
+        self.assertEqual(twins.slug_address("svitlobot_DneprYantarnaya_81_2"), ("yantarnaya", "81/2"))
+        self.assertEqual(twins.slug_address("svitlobot_The_Parus"), ("the parus", None))
+
+    def test_sensors_skip_without_address(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        import twins
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "ch.json"
+            p.write_text(json.dumps({
+                "svitlobot_kalinova_47": {"provider": "dtek", "grp": "3.1", "street": "вул. Калинова", "house": "47"},
+                "svitlobot_The_Parus": {"provider": "dtek", "grp": "13.1"},
+            }), encoding="utf-8")
+            got = twins.sensors(p)
+        self.assertEqual(list(got), ["svitlobot_kalinova_47"])
+        self.assertEqual(got["svitlobot_kalinova_47"]["street"], "вул. Калинова")
