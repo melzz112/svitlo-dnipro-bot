@@ -62,7 +62,7 @@ _rate: dict[int, list[float]] = {}
 _skipped: dict[int, int] = {}
 
 
-MUTE_TOPICS = ("sched", "warn", "group", "house")  # про що: графік, нагадування, подія групи, мій будинок
+MUTE_TOPICS = ("sched", "warn", "group", "house", "poll")  # графік, нагадування, група, мій будинок, опитування близнюків
 MUTE_DIRS = ("off", "on")  # вимкнули / дали
 
 

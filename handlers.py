@@ -465,6 +465,19 @@ async def toggle_mute(cb: CallbackQuery, callback_data: kb.Toggle):
     await edit(cb, NOTIF_TEXT, kb.notif_kb(await db.get_user(cb.from_user.id)))
 
 
+@router.callback_query(kb.TwinVote.filter())
+async def twin_vote(cb: CallbackQuery, callback_data: kb.TwinVote):
+    """Відповідь на опитування датчика-близнюка або кнопка під його пушем: голос + дописуємо відповідь, кнопки прибираємо."""
+    import twins
+
+    text = await twins.answer(cb.from_user.id, callback_data.ev, callback_data.v, time.time())
+    try:
+        await cb.message.edit_text(f"{cb.message.html_text}\n\n{text}", reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await _ack(cb)
+
+
 # ---------- адреса: геопозиція або текст -> будинок на сайті ДТЕК -> група і точні пуші ----------
 
 

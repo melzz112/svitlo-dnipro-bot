@@ -501,3 +501,94 @@ class TwinCheckTests(unittest.IsolatedAsyncioTestCase):
         await notifier.twin_check(self.bot, self.now + 15)
         notices = [t for t in self.texts() if "двічі не збігся" in t]
         self.assertEqual(len(notices), 1)
+
+
+class AnswerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.p = patch("twins.sensors", return_value=SENS)
+        self.p.start()
+        self.ts = int(time.time()) - 60
+        self.ev = f"{CH}:{self.ts}"
+        await db.set_user(2, street="вул. Калинова", house="51", grp="16.1")
+        await db.twin_poll_add(2, self.ev, "вул. Калинова", "51", CH, 77)
+
+    async def asyncTearDown(self):
+        self.p.stop()
+
+    async def test_answer_counts_vote(self):
+        import twins
+
+        text = await twins.answer(2, self.ev.replace(":", "@"), "off", time.time())
+        self.assertIn("Дякую", text)
+        self.assertEqual((await db.twin_link_get("вул. Калинова", "51", CH))["agree"], 1)
+
+    async def test_answer_confirms_link_message(self):
+        import twins
+
+        for i in range(2):
+            await twins.vote(f"{CH}:{i}", "вул. Калинова", "51", CH, True)
+        text = await twins.answer(2, self.ev, "off", time.time())
+        self.assertIn("Тепер повідомлятиму тобі одразу за датчиком Калинова 47", text)
+
+    async def test_answer_after_window_closed(self):
+        import twins
+
+        text = await twins.answer(2, self.ev, "off", self.ts + 31 * 60)
+        self.assertIn("закрите", text)
+        self.assertIsNone(await db.twin_link_get("вул. Калинова", "51", CH))
+
+    async def test_answer_away_no_vote(self):
+        import twins
+
+        await twins.answer(2, self.ev, "away", time.time())
+        self.assertIsNone(await db.twin_link_get("вул. Калинова", "51", CH))
+
+    async def test_answer_uses_poll_address_not_current(self):
+        import twins
+
+        await db.set_user(2, street="вул. Інша", house="1")  # переїхав між опитуванням і відповіддю
+        await twins.answer(2, self.ev, "on", time.time())
+        self.assertEqual((await db.twin_link_get("вул. Калинова", "51", CH))["disagree"], 1)
+        self.assertIsNone(await db.twin_link_get("вул. Інша", "1", CH))
+
+    async def test_push_button_has_light_disagrees(self):
+        import twins
+
+        await db.set_user(3, street="вул. Микитинська", house="14", grp="14.1")
+        await twins.set_manual("вул. Микитинська", "14", CH)
+        await db.kv_set("house:3", json.dumps({"src": "twin", "channel": CH, "event": self.ev, "start_ts": self.ts}))
+        text = await twins.answer(3, self.ev, "has", time.time())
+        self.assertIn("врахую", text)
+        self.assertEqual((await db.twin_link_get("вул. Микитинська", "14", CH))["disagree"], 1)
+        self.assertFalse(await db.kv_get("house:3"))  # світло є — відключення від близнюка закрили
+
+    def test_notif_kb_has_poll_toggle_only_with_address(self):
+        import keyboards as kb
+
+        def labels(u):
+            return [b.text for row in kb.notif_kb(u).inline_keyboard for b in row]
+
+        self.assertTrue(any("Опитування" in t for t in labels({"street": "вул. А", "house": "1", "mute": ""})))
+        self.assertFalse(any("Опитування" in t for t in labels({"street": "", "house": "", "mute": ""})))
+
+
+class TwinVoteHandlerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_handler_appends_answer_and_drops_buttons(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+
+        ts = int(time.time()) - 60
+        await db.set_user(2, street="вул. Калинова", house="51")
+        await db.twin_poll_add(2, f"{CH}:{ts}", "вул. Калинова", "51", CH, 77)
+        msg = SimpleNamespace(html_text="💡 Датчик на Калинова 47 …", edit_text=AsyncMock())
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=2), message=msg, answer=AsyncMock())
+        with patch("twins.sensors", return_value=SENS):
+            await handlers.twin_vote(cb, kb.TwinVote(ev=f"{CH}@{ts}", v="off"))
+        text = msg.edit_text.call_args.args[0]
+        self.assertTrue(text.startswith("💡 Датчик на Калинова 47 …\n\n✅ Дякую"))
+        self.assertIsNone(msg.edit_text.call_args.kwargs["reply_markup"])
+        longest = max(SENS | {"svitlobot_HeroyvRytuvalnikiv35": 0}, key=len)
+        self.assertLessEqual(len(kb.TwinVote(ev=f"{longest}@{ts}", v="away").pack()), 64)  # ліміт Telegram

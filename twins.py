@@ -332,3 +332,40 @@ def push_text(status: str, street: str, num: str, name: str, agree: int) -> str:
 def poll_text(name: str) -> str:
     return (f"💡 Датчик на {name} показує, що світло зникло. А у вас?\n\n"
             "<i>Ваші відповіді вчать бота точніше й швидше повідомляти вам і сусідам.</i>")
+
+
+PUSH_ANSWER_SEC = 6 * 3600  # кнопку під пушем близнюка можна натиснути пізніше, ніж відповісти на опитування
+
+
+async def answer(uid: int, ev: str, v: str, now: float) -> str:
+    """Кнопка під опитуванням чи пушем близнюка -> голос будинку. Адреса — з опитування (людина могла переїхати)."""
+    from config import TWIN_VOTE_WINDOW_SEC
+
+    ev = ev.replace("@", ":")
+    channel, _, ts = ev.rpartition(":")
+    name = sensor_name(sensors().get(channel) or {"street": channel})
+    if v in ("off", "on", "away"):
+        poll = await db.twin_poll_get(uid, ev)
+        if not poll or now - int(ts) > TWIN_VOTE_WINDOW_SEC:
+            return "⌛ Опитування вже закрите — дякую, що відгукнулися!"
+        if v == "away":
+            return "👌 Зрозуміло, дякую!"
+        was = (await db.twin_link_get(poll["street"], poll["num"], channel) or {}).get("state")
+        state = await vote(ev, poll["street"], poll["num"], channel, v == "off")
+        await db.bump("twin_answer")
+        text = "✅ Дякую! Записав — це допоможе точніше повідомляти вам і сусідам."
+        if state == "confirmed" and was != "confirmed":
+            text += f"\n\n🔗 Тепер повідомлятиму тобі одразу за датчиком {name}."
+        return text
+    if now - int(ts) > PUSH_ANSWER_SEC:
+        return "⌛ Це вже давнє повідомлення — дякую!"
+    u = await db.get_user(uid)
+    if not u.get("street") or not u.get("house"):
+        return "👌 Дякую!"
+    await vote(ev, u["street"], u["house"], channel, False)
+    await db.bump("twin_answer")
+    if v == "has":  # світло є — відключення «за близнюком» закриваємо без пуша
+        rec = json.loads(await db.kv_get(f"house:{uid}") or "null")
+        if rec and rec.get("src", "").startswith("twin") and rec.get("event") == ev:
+            await db.kv_set(f"house:{uid}", "")
+    return f"🙏 Дякую, врахую: датчик {name} цього разу не збігся з твоїм будинком."

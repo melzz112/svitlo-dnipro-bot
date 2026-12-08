@@ -215,6 +215,7 @@ NOTIF_TOPICS = [
     ("group", "👥 Аварії, датчики й чати по групі"),
     ("sched", "📅 Графік з'явився / змінився"),
     ("warn", "⏰ Нагадування перед відключенням"),
+    ("poll", "❓ Опитування для навчання бота"),
 ]
 NOTIF_DIRS = [("off", "🕯 Коли вимикають"), ("on", "💡 Коли дають світло")]
 
@@ -223,8 +224,8 @@ def notif_kb(user: dict):
     mute = set(filter(None, (user.get("mute") or "").split(",")))
     b = InlineKeyboardBuilder()
     for code, label in NOTIF_TOPICS:
-        if code == "house" and not (user.get("street") and user.get("house")):
-            continue  # без адреси пушів по будинку немає
+        if code in ("house", "poll") and not (user.get("street") and user.get("house")):
+            continue  # без адреси пушів по будинку й опитувань немає
         b.button(text=f"{'🔕' if code in mute else '✅'} {label}", callback_data=Toggle(what=f"m_{code}"))
     for code, label in NOTIF_DIRS:
         b.button(text=f"{'🔕' if code in mute else '✅'} {label}", callback_data=Toggle(what=f"m_{code}"))
