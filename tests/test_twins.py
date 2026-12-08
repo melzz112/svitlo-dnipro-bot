@@ -139,3 +139,35 @@ class GeoTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await twins.geo_step(time.time()))
         geo.assert_awaited_once_with("вул. Нікітіна", "14")
         self.assertEqual((await db.house_geo_get("вул. Нікітіна", "14"))["lat"], 48.45)
+
+
+class SensorHistoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upsert_returns_previous(self):
+        self.assertIsNone(await db.svitlobot_tg_upsert("ch", "dtek", "3.1", "on", 100))
+        self.assertEqual(await db.svitlobot_tg_upsert("ch", "dtek", "3.1", "off", 200), "on")
+
+    async def test_sensor_event_only_on_change(self):
+        await db.svitlobot_tg_record("ch", "dtek", "3.1", "on", 100)
+        await db.svitlobot_tg_record("ch", "dtek", "3.1", "on", 150)  # той самий стан — не подія
+        await db.svitlobot_tg_record("ch", "dtek", "3.1", "off", 200)
+        evs = await db.sensor_events_between("ch", 0, 1000)
+        self.assertEqual([(e["status"], e["ts"]) for e in evs], [("on", 100), ("off", 200)])
+
+    async def test_dead_sensor_not_alive(self):
+        from unittest.mock import patch
+
+        import twins
+
+        now = int(time.time())
+        sens = {"live": {"provider": "dtek", "grp": "3.1", "street": "вул. А", "house": "1"},
+                "dead": {"provider": "dtek", "grp": "3.1", "street": "вул. Б", "house": "2"},
+                "never": {"provider": "dtek", "grp": "3.1", "street": "вул. В", "house": "3"},
+                "steady": {"provider": "dtek", "grp": "3.1", "street": "вул. Г", "house": "4"}}
+        await db.svitlobot_tg_upsert("live", "dtek", "3.1", "on", now - 3600)
+        # канали Світлобота пишуть лише при зміні: «світло є» тиждень — нормально, а «нема» 3+ доби — датчик лежить
+        await db.svitlobot_tg_upsert("steady", "dtek", "3.1", "on", now - 7 * DAY)
+        await db.svitlobot_tg_upsert("dead", "dtek", "3.1", "off", now - 3 * DAY - 60)
+        with patch.object(twins, "sensors", return_value=sens):
+            alive = await twins.alive_sensors(now)
+        self.assertEqual(sorted(alive), ["live", "steady"])
+        self.assertEqual(alive["live"]["status"], "on")

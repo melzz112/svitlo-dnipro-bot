@@ -798,7 +798,9 @@ async def set_emergency(provider: str, state: dict | None):
 
 # --- svitlobot TG channels (userbot -> DB -> svitlobot_check) ---
 async def svitlobot_tg_upsert(channel: str, provider: str | None, grp: str | None,
-                               status: str, changed_at: int):
+                               status: str, changed_at: int) -> str | None:
+    """-> попередній стан каналу (None — каналу ще не було)."""
+    prev = await _all("SELECT status FROM svitlobot_tg WHERE channel=?", (channel,))
     async with aiosqlite.connect(DB_PATH) as conn:
         await conn.execute(
             "INSERT INTO svitlobot_tg(channel, provider, grp, status, changed_at, updated_at) "
@@ -806,6 +808,13 @@ async def svitlobot_tg_upsert(channel: str, provider: str | None, grp: str | Non
             "status=excluded.status, changed_at=excluded.changed_at, updated_at=excluded.updated_at",
             (channel, provider, grp, status, changed_at, int(time.time())))
         await conn.commit()
+    return prev[0]["status"] if prev else None
+
+
+async def svitlobot_tg_record(channel: str, provider: str | None, grp: str | None, status: str, ts: int):
+    """Пост датчика: стан каналу + подія в історії, якщо стан змінився (для близнюків)."""
+    if await svitlobot_tg_upsert(channel, provider, grp, status, ts) != status:
+        await sensor_event_add(channel, status, ts)
 
 
 async def svitlobot_tg_all() -> list[dict]:

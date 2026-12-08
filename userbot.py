@@ -223,6 +223,8 @@ async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
     def _register(ent, username):
         _svb_id_map[ent.id] = username
         _svb_id_map[get_peer_id(ent)] = username  # event.chat_id uses marked peer ID
+        if getattr(ent, "title", None):  # «Світлобот | Калинова 47» — адреса датчика для близнюків
+            asyncio.create_task(db.kv_set(f"svb_title:{username}", ent.title))
 
     for username, info in channels.items():
         try:
@@ -260,7 +262,7 @@ async def _backfill_svb(client, entities: list):
         try:
             async for msg in client.iter_messages(ent, limit=5):
                 if msg.raw_text and (status := _parse_svb_msg(msg.raw_text)):
-                    await db.svitlobot_tg_upsert(
+                    await db.svitlobot_tg_record(
                         username, info["provider"], info["grp"],
                         status, int(msg.date.timestamp()))
                     filled += 1
@@ -279,7 +281,7 @@ async def _on_svb_post(event):
     if not username:
         return
     info = _svb_map.get(username, {})
-    await db.svitlobot_tg_upsert(
+    await db.svitlobot_tg_record(
         username, info.get("provider"), info.get("grp"),
         status, int(event.date.timestamp()))
     log.info("svitlobot %s: %s", username, status)

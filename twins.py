@@ -89,3 +89,19 @@ async def geo_step(now: float | None = None) -> bool:
     found = await address.forward_geocode(*todo)
     await db.house_geo_set(*todo, *(found or (None, None)))
     return True
+
+
+# ---------- живі датчики ----------
+DEAD_OFF_SEC = 3 * 86400  # канал пише лише при зміні; «світла нема» понад 3 доби — це датчик лежить, а не світло
+
+
+async def alive_sensors(now: float) -> dict[str, dict]:
+    """Датчики з адресою і відомим станом, крім тих, що «без світла» понад DEAD_OFF_SEC: {канал: {..., status, changed_at}}."""
+    rows = {r["channel"]: r for r in await db._all("SELECT * FROM svitlobot_tg WHERE status != ''")}
+    out = {}
+    for ch, info in sensors().items():
+        r = rows.get(ch)
+        if not r or (r["status"] == "off" and now - r["changed_at"] > DEAD_OFF_SEC):
+            continue
+        out[ch] = {**info, "status": r["status"], "changed_at": r["changed_at"]}
+    return out
