@@ -961,8 +961,9 @@ class OutageHoursTests(DbCase):
         await db.kv_set("house_seen:1", json.dumps({"kind": "emergency", "reason": "екстрене відключення",
                                                     "end": "", "ts": now}))
         block = await status.house_block(await db.get_user(1))
-        self.assertIn("⏳ Без світла сьогодні", block)
-        self.assertIn("за тиждень", block)
+        self.assertIn("⏳ Без світла: сьогодні 2 год", block)
+        self.assertIn("за тиждень 7 год", block)
+        self.assertNotIn("0 хв", block)  # «2 год», а не «2 год 0 хв»
         await dtek_site.log_outage(1, False)  # світло дали — проміжок закрито
         log_ = json.loads(await db.kv_get("house_log:1"))
         self.assertIsNotNone(log_[-1][1])

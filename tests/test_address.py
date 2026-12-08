@@ -280,7 +280,7 @@ class HouseWatchTests(DbCase):
         block = await status.house_block(await db.get_user(1))
         self.assertIn("🏠 <b>", block)
         self.assertIn("🔴 Екстрене відключення до <b>18:05", block)
-        self.assertIn("сайт ДТЕК", block)
+        self.assertIn("<i>· щойно</i>", block)  # свіжість — коротко в рядку адреси
         await db.kv_set("house_seen:1", json.dumps({"kind": None, "ts": int(time.time())}))
         self.assertIn("✅ Відключень немає", await status.house_block(await db.get_user(1)))
         # опитування раз на 10 хв: дані 15-хвилинної давності — ще свіжі (інтервал + 10 хв запасу)

@@ -20,7 +20,6 @@ import directory_refresh
 import dtek_http
 import dtek_site
 import groups as G
-import insights
 import keyboards as kb
 import stats
 from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
@@ -305,10 +304,9 @@ async def now(cb: CallbackQuery):
     clock = datetime.now(TZ).strftime("%H:%M")
     text = f"⚡ <b>{_pname(u)} · група {u['grp']}</b> · {clock}\n\n"
     if house := await house_block(u, ask=True):  # найточніше — що сайт ДТЕК каже саме про твій будинок
-        text += f"{house}\n\n<b>Група {u['grp']}</b>\n"
-    text += await verdict(u["grp"], _prov(u))
-    if acc := await insights.accuracy_line():
-        text += f"\n\n{acc}"
+        text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
+    else:
+        text += await verdict(u["grp"], _prov(u))
     await edit(cb, text, kb.now_kb(await _outages_count(u)))
 
 

@@ -48,6 +48,16 @@ class DuringOutageTests(VerdictCase):
     def slot(self):
         return [Slot(self.t - 1, self.t + 0.5)]
 
+    async def test_brief_one_line_head(self):
+        """Під блоком будинку група — одним рядком, без пояснення курсивом."""
+        await self.say("off", 4, "off")
+        with patch.object(status, "get_schedule", AsyncMock(return_value={"today": {"1.2": self.slot()}})):
+            text = await status.verdict("1.2", "dtek", brief=True)
+        first = text.split("\n")[0]
+        self.assertEqual(first, "<b>Група 1.2</b> · 🔴 <b>Світла немає</b>")
+        self.assertNotIn("<i>", text)
+        self.assertNotIn("\n\n", text)
+
     async def test_screenshot_1634_then_1642(self):
         await self.say("off", 4, "off", ago_min=40)  # 16:34: нема — 4
         await self.say("on", 1, "on1")

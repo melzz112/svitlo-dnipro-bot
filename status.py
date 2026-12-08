@@ -214,8 +214,9 @@ async def _recent_end(grp: str, provider: str, sch: dict, now: datetime) -> floa
     return max(ends) if ends else None
 
 
-async def verdict(grp: str, provider: str) -> str:
-    """Офіційний час — головний: поки офіційно відключення, «світло є» не пишемо, навіть якщо кілька людей
+async def verdict(grp: str, provider: str, brief: bool = False) -> str:
+    """brief — для «Зараз» під блоком будинку: один рядок статусу групи + головні факти, без пояснень.
+    Офіційний час — головний: поки офіційно відключення, «світло є» не пишемо, навіть якщо кілька людей
     написали «дали» (вмикають поступово). Люди лише уточнюють: багато «дали» -> «частково», після офіційного
     кінця «нема» -> «не всі зі світлом»."""
     now = datetime.now(TZ)
@@ -323,12 +324,13 @@ async def verdict(grp: str, provider: str) -> str:
         sub = f"за 5 хв {f_off} людей пишуть «нема»" + ("" if official else " · офіційно відключення немає")
         note = None
 
-    lines = [head, f"<i>{sub}</i>", ""]
+    lines = [f"<b>Група {grp}</b> · {head}"] if brief else [head, f"<i>{sub}</i>", ""]
     # 3) факти — по рядку на джерело, коротко: датчики, сайт ДТЕК / канали, люди, графік
     if sensors := svitlobot.status_line(await svitlobot.group_state(provider, grp)):
         lines.append(sensors)  # фактичний стан за датчиками в будинках групи
     site_part = await partial_outage(grp, provider, None, None, now)
-    if share := await _group_share(grp, now, "🚧 Аварія" if site_part else "🚨 Сайт ДТЕК") if provider == "dtek" else None:
+    prefix = "🚧 Аварія" if site_part else "🚨 Сайт ДТЕК"
+    if share := await _group_share(grp, now, prefix, streets=not brief) if provider == "dtek" else None:
         lines.append(share)  # екстрене хоч на кількох адресах групи — пуш усім не шлемо, але показуємо завжди
         if alert and alert.get("src") != "dteksite":
             ch_till = f" до {channel_until}" if channel_until else ""
@@ -347,7 +349,8 @@ async def verdict(grp: str, provider: str) -> str:
         lines.append(line)
     if city_em and "кстрені" not in head + sub:  # у заголовку вже сказано про екстрені — не повторюємо
         lines.append("🚨 У Дніпрі екстрені — графік не діє")
-    if not city_em and not is_emergency_alert(alert) and (sched_line := _schedule_line(today_slots, slot, t)):
+    if not city_em and not is_emergency_alert(alert) and (sched_line := _schedule_line(today_slots, slot, t)) \
+            and not (brief and "більше без" in sched_line):  # коротко — лише коли графік щось обіцяє
         lines.append(sched_line)
     return "\n".join(lines).rstrip()
 
@@ -373,7 +376,7 @@ def _site_until(s: dict, now: datetime) -> str | None:
     return _short_until(" ".join(x for x in end.groups() if x), now) if end else None
 
 
-async def _group_share(grp: str, now: datetime, prefix: str = "🏠 Сайт ДТЕК") -> str | None:
+async def _group_share(grp: str, now: datetime, prefix: str = "🏠 Сайт ДТЕК", streets: bool = True) -> str | None:
     """«🚨 Сайт ДТЕК: 153 з 7789 адрес до 19:30 · вул. Всесвіту (38), вул. Мандриківська (30) та ще 10 вулиць».
     Рахує всі відомі адреси групи (обхід міста + вулиці підписників): екстрені й аварії."""
     s = await _site_group(grp, now)
@@ -384,7 +387,7 @@ async def _group_share(grp: str, now: datetime, prefix: str = "🏠 Сайт Д�
     by = s.get("by_street") or [[x, 0] for x in s.get("streets") or []]
     top = [f"{escape(st)} ({k})" if k else escape(st) for st, k in by[:3]]
     rest = max(s.get("n_streets", len(by)) - len(top), 0)
-    where = (" · " + ", ".join(top) + (f" та ще {rest} {_streets_word(rest)}" if rest else "")) if top else ""
+    where = (" · " + ", ".join(top) + (f" та ще {rest} {_streets_word(rest)}" if rest else "")) if top and streets else ""
     return f"{prefix}: {n} з {s['total']} адрес{until}{where}"
 
 
@@ -432,7 +435,7 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
             return f"🏠 <b>{addr}</b>\n⏳ Востаннє перевіряв на сайті ДТЕК о {ago} — {when}"
         return f"🏠 <b>{addr}</b>\n⏳ Ще не перевіряв на сайті ДТЕК — {when}"
     ago = int(now.timestamp() - seen["ts"]) // 60
-    checked = f"\n<i>сайт ДТЕК · {f'{ago} хв тому' if ago else 'щойно'}</i>"
+    checked = f" <i>· {f'{ago} хв тому' if ago else 'щойно'}</i>"
     hours = await _outage_hours(user["id"], now)
     end = re.match(r"(\d{1,2}:\d{2})(?:\s+(\d{2}\.\d{2}))?", seen.get("end") or "")
     until = f" до <b>{_short_until(' '.join(x for x in end.groups() if x), now)}</b>" if end else ""
@@ -445,23 +448,26 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
             state += f"\n{fc}"
     else:  # лише про сам будинок: що діється по групі — один раз, нижче
         state = "✅ Відключень немає"
-    return f"🏠 <b>{addr}</b>\n{state}{hours}{checked}"
+    return f"🏠 <b>{addr}</b>{checked}\n{state}{hours}"
 
 
 async def _forecast(seen: dict, user: dict) -> str | None:
     import insights
 
     try:
-        return await insights.forecast(seen.get("kind"), user.get("street") or "", user.get("grp") or "",
-                                       seen.get("start"), seen.get("end"))
+        fc = await insights.forecast(seen.get("kind"), user.get("street") or "", user.get("grp") or "",
+                                     seen.get("start"), seen.get("end"))
     except Exception:  # прогноз — не привід зламати «Зараз»
         log.exception("прогноз")
         return None
+    # коротко: без «за N схожими випадками…»; «вкладається в обіцяний час» нічого не додає до «до 23:13»
+    line = (fc or "").split("\n")[0]
+    return None if not line or "вкладається" in line else line
 
 
 def _dur(sec: int) -> str:
     h, m = sec // 3600, sec % 3600 // 60
-    return f"{h} год {m} хв" if h else f"{m} хв"
+    return (f"{h} год {m} хв" if m else f"{h} год") if h else f"{m} хв"
 
 
 async def _outage_hours(uid: int, now: datetime) -> str:
@@ -476,7 +482,8 @@ async def _outage_hours(uid: int, now: datetime) -> str:
     today, week = outage_seconds(log_, midnight, ts), outage_seconds(log_, ts - 7 * 86400, ts)
     if not week:
         return ""
-    return f"\n⏳ Без світла сьогодні {_dur(today) if today else '—'} · за тиждень {_dur(week)}"
+    wk = f"{week // 3600} год" if week >= 10 * 3600 else _dur(week)  # «47 год», а не «47 год 52 хв»
+    return f"\n⏳ Без світла: сьогодні {_dur(today) if today else '—'} · за тиждень {wk}"
 
 
 def incident_until(inc: dict, now: datetime) -> str:
