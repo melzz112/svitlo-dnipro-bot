@@ -171,3 +171,84 @@ class SensorHistoryTests(unittest.IsolatedAsyncioTestCase):
             alive = await twins.alive_sensors(now)
         self.assertEqual(sorted(alive), ["live", "steady"])
         self.assertEqual(alive["live"]["status"], "on")
+
+
+class LinkTests(unittest.IsolatedAsyncioTestCase):
+    H = ("вул. Нікітіна", "14")
+    CH = "svitlobot_kalinova_47"
+
+    async def _votes(self, *agrees, start=0):
+        import twins
+
+        state = None
+        for i, a in enumerate(agrees):
+            state = await twins.vote(f"{self.CH}:{start + i}", *self.H, self.CH, a)
+        return state
+
+    async def test_confirm_after_three_events(self):
+        self.assertEqual(await self._votes(True, True), "candidate")
+        self.assertEqual(await self._votes(True, start=10), "confirmed")
+
+    async def test_three_votes_same_event_count_once(self):
+        import twins
+
+        for _ in range(3):
+            state = await twins.vote(f"{self.CH}:1", *self.H, self.CH, True)
+        self.assertEqual(state, "candidate")
+        self.assertEqual((await db.twin_link_get(*self.H, self.CH))["agree"], 1)
+
+    async def test_ratio_blocks_confirm(self):
+        # 3 збіги, 2 розбіжності: 0.6 < 0.8 — ще не підтверджено
+        self.assertEqual(await self._votes(True, False, True, False, True), "candidate")
+
+    async def test_manual_confirmed_immediately(self):
+        import twins
+
+        await twins.set_manual(*self.H, self.CH)
+        self.assertEqual((await twins.best_link(*self.H))["channel"], self.CH)
+
+    async def test_break_after_two_misses(self):
+        await self._votes(True, True, True, True, True)
+        self.assertEqual(await self._votes(False, start=10), "confirmed")
+        self.assertEqual(await self._votes(False, start=20), "broken")
+        import twins
+
+        self.assertIsNone(await twins.best_link(*self.H))
+        self.assertEqual(await self._votes(True, start=30), "candidate")  # знову збіглося — кандидат
+
+    async def test_break_by_ratio(self):
+        await self._votes(True, True, True)  # 3/3
+        # розбіжності через одну (двох поспіль немає): 5/8, 6/10 = 0.6 ще тримається, 7/12 < 0.6 — зламано
+        self.assertEqual(await self._votes(False, True, False, True, False, start=10), "confirmed")
+        self.assertEqual(await self._votes(True, False, True, start=20), "confirmed")
+        self.assertEqual(await self._votes(False, start=30), "broken")
+
+    async def test_manual_survives_first_miss(self):
+        import twins
+
+        await twins.set_manual(*self.H, self.CH)
+        self.assertEqual(await self._votes(False), "confirmed")  # 0/1, але голосів замало для частки
+
+    async def test_best_link_prefers_more_agree(self):
+        import twins
+
+        for i in range(3):
+            await twins.vote(f"a:{i}", *self.H, "a", True)
+        for i in range(5):
+            await twins.vote(f"b:{i}", *self.H, "b", True)
+        self.assertEqual((await twins.best_link(*self.H))["channel"], "b")
+
+    async def test_manual_break_queues_notice(self):
+        import twins
+
+        await twins.set_manual(*self.H, self.CH)
+        await self._votes(False, False)
+        self.assertEqual(await db.kv_get(f"twin_notice:{self.H[0]}|{self.H[1]}"), self.CH)
+        self.assertIn("двічі не збігся", twins.broke_manual_text("Калинова 47"))
+
+    async def test_set_manual_remove(self):
+        import twins
+
+        await twins.set_manual(*self.H, self.CH)
+        await twins.set_manual(*self.H, None)
+        self.assertIsNone(await twins.best_link(*self.H))

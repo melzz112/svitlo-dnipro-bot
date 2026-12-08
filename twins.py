@@ -105,3 +105,72 @@ async def alive_sensors(now: float) -> dict[str, dict]:
             continue
         out[ch] = {**info, "status": r["status"], "changed_at": r["changed_at"]}
     return out
+
+
+# ---------- зв'язки будинок ↔ датчик ----------
+RATIO_MIN_VOTES = 5  # частку рахуємо лише від стількох голосів: інакше ручний зв'язок ламався б від першого промаху
+
+
+def _state(link: dict, prev: str) -> str:
+    from config import TWIN_BREAK_RATIO, TWIN_BREAK_STREAK, TWIN_CONFIRM_AGREE, TWIN_CONFIRM_RATIO
+
+    a, d = link["agree"], link["disagree"]
+    ratio = a / (a + d) if a + d else 0.0
+    if prev == "confirmed":
+        if link["miss_streak"] >= TWIN_BREAK_STREAK or (a + d >= RATIO_MIN_VOTES and ratio < TWIN_BREAK_RATIO):
+            return "broken"
+        return "confirmed"
+    if link["manual"] and prev != "broken":
+        return "confirmed"
+    if a >= TWIN_CONFIRM_AGREE and ratio >= TWIN_CONFIRM_RATIO:
+        return "confirmed"
+    if prev == "broken" and not link["miss_streak"]:
+        return "candidate"  # знову збіглося
+    return prev
+
+
+def _blank(street: str, num: str, channel: str) -> dict:
+    return {"street": street, "num": num, "channel": channel, "agree": 0, "disagree": 0, "miss_streak": 0,
+            "manual": 0, "state": "candidate"}
+
+
+async def vote(event: str, street: str, num: str, channel: str, agree: bool) -> str:
+    """Голос будинку за подію датчика (один на подію) -> новий стан зв'язку: candidate | confirmed | broken."""
+    link = await db.twin_link_get(street, num, channel) or _blank(street, num, channel)
+    if not await db.twin_vote_add(event, street, num, channel, int(agree)):
+        return link["state"]
+    if agree:
+        link["agree"] += 1
+        link["miss_streak"] = 0
+    else:
+        link["disagree"] += 1
+        link["miss_streak"] += 1
+    prev = link["state"]
+    link["state"] = _state(link, prev)
+    if prev == "confirmed" and link["state"] == "broken" and link["manual"]:
+        await db.kv_set(f"twin_notice:{street}|{num}", channel)  # notifier скаже мешканцям один раз
+    await db.twin_link_put(link)
+    return link["state"]
+
+
+async def set_manual(street: str, num: str, channel: str | None):
+    """Людина сама вибрала датчик-близнюк (None — прибрати). Ручний зв'язок — на будинок, одразу підтверджений."""
+    for link in await db.twin_links_for_house(street, num):
+        if link["manual"] and link["channel"] != channel:
+            link["manual"] = 0
+            link["state"] = _state(link, "candidate")
+            await db.twin_link_put(link)
+    if channel:
+        link = await db.twin_link_get(street, num, channel) or _blank(street, num, channel)
+        link.update(manual=1, miss_streak=0, state="confirmed")
+        await db.twin_link_put(link)
+
+
+async def best_link(street: str, num: str) -> dict | None:
+    links = [lk for lk in await db.twin_links_for_house(street, num) if lk["state"] == "confirmed"]
+    return max(links, key=lambda lk: (lk["manual"], lk["agree"]), default=None)
+
+
+def broke_manual_text(sensor_name: str) -> str:
+    return (f"ℹ️ Датчик {sensor_name} двічі не збігся з твоїм будинком — пуші від нього вимкнув. "
+            "Вибрати інший: ⚙️ Налаштування → «🔗 Мій датчик-близнюк».")
