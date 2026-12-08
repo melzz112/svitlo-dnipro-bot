@@ -465,6 +465,46 @@ async def toggle_mute(cb: CallbackQuery, callback_data: kb.Toggle):
     await edit(cb, NOTIF_TEXT, kb.notif_kb(await db.get_user(cb.from_user.id)))
 
 
+TWIN_TEXT = (
+    "🔗 <b>Датчик-близнюк</b>\n\n"
+    "Якщо знаєш датчик Світлобота, з яким твій будинок гасне й вмикається одночасно, — вибери його. "
+    "Тоді бот писатиме «схоже, зникло / з'явилось світло» одразу за датчиком, не чекаючи сайту ДТЕК "
+    "(він показує десь за годину).\n\n<i>Найближчі датчики першими. Не знаєш — нічого: бот сам навчиться з "
+    "опитувань.</i>"
+)
+
+
+async def _twin_screen(cb: CallbackQuery, u: dict):
+    import twins
+
+    items = await twins.pick_list(u["street"], u["house"], u.get("provider") or "dtek", time.time())
+    best = await twins.best_link(u["street"], u["house"])
+    current = best["channel"] if best and best["manual"] else None
+    await edit(cb, TWIN_TEXT if items else TWIN_TEXT + "\n\nПоки що поруч немає живих датчиків.",
+               kb.twin_pick_kb(items, current))
+
+
+@router.callback_query(kb.Nav.filter(F.to == "twin"))
+async def twin_menu(cb: CallbackQuery):
+    u = await db.get_user(cb.from_user.id)
+    if not (u.get("street") and u.get("house")):
+        await edit(cb, SETTINGS_TEXT, kb.settings_kb(u))
+        return
+    await _twin_screen(cb, u)
+
+
+@router.callback_query(kb.TwinPick.filter())
+async def twin_pick(cb: CallbackQuery, callback_data: kb.TwinPick):
+    import twins
+
+    u = await db.get_user(cb.from_user.id)
+    if not (u.get("street") and u.get("house")):
+        await _ack(cb)
+        return
+    await twins.set_manual(u["street"], u["house"], callback_data.ch or None)
+    await _twin_screen(cb, u)
+
+
 @router.callback_query(kb.TwinVote.filter())
 async def twin_vote(cb: CallbackQuery, callback_data: kb.TwinVote):
     """Відповідь на опитування датчика-близнюка або кнопка під його пушем: голос + дописуємо відповідь, кнопки прибираємо."""

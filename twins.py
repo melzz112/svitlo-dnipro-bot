@@ -369,3 +369,20 @@ async def answer(uid: int, ev: str, v: str, now: float) -> str:
         if rec and rec.get("src", "").startswith("twin") and rec.get("event") == ev:
             await db.kv_set(f"house:{uid}", "")
     return f"🙏 Дякую, врахую: датчик {name} цього разу не збігся з твоїм будинком."
+
+
+# ---------- ручний вибір близнюка ----------
+async def pick_list(street: str, num: str, provider: str, now: float) -> list[tuple[str, str, int | None]]:
+    """Живі датчики того ж постачальника, найближчі першими: [(канал, «Калинова 47», метри або None)]."""
+    from config import TWIN_PICK_MAX
+
+    home = await _coords(street, num)
+    items = []
+    for ch, s in (await alive_sensors(now)).items():
+        if s.get("provider") and s["provider"] != provider:
+            continue
+        there = await _coords(s["street"], s["house"])
+        dist = int(distance_m(home, there)) if home and there else None
+        items.append((dist is None, s["street"] != street, dist or 0, ch, sensor_name(s), dist))
+    items.sort()
+    return [(ch, name, dist) for *_, ch, name, dist in items[:TWIN_PICK_MAX]]

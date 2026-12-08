@@ -123,6 +123,27 @@ def twin_push_kb(event: str, status: str):
     return b.as_markup()
 
 
+class TwinPick(CallbackData, prefix="twp"):
+    ch: str  # "" — прибрати ручного близнюка
+
+
+def _dist(m: int | None) -> str:
+    if m is None:
+        return ""
+    return f" · {m} м" if m < 1000 else f" · {m / 1000:.1f} км"
+
+
+def twin_pick_kb(items: list[tuple[str, str, int | None]], current: str | None):
+    b = InlineKeyboardBuilder()
+    for ch, name, dist in items:
+        b.button(text=f"{'✅ ' if ch == current else ''}{name}{_dist(dist)}"[:60], callback_data=TwinPick(ch=ch))
+    if current:
+        b.button(text="🗑 Прибрати близнюка", callback_data=TwinPick(ch=""))
+    b.button(text="⬅️ Налаштування", callback_data=Nav(to="settings"))
+    b.adjust(1)
+    return b.as_markup()
+
+
 class Notify(CallbackData, prefix="ntf"):
     value: int  # 0 = вимк/увімк, інакше хвилини
 
@@ -256,8 +277,9 @@ def settings_kb(user: dict):
     rows = [1, 1, 4, 1, 1, 1]
     if user.get("street") and user.get("house"):
         b.button(text=f"📍 {user['street']}, {user['house']}"[:60], callback_data=Nav(to="addr"))
+        b.button(text="🔗 Мій датчик-близнюк", callback_data=Nav(to="twin"))
         b.button(text="🗑 Видалити адресу", callback_data=Nav(to="addr_del"))
-        rows += [1, 1]
+        rows += [1, 1, 1]
     else:
         b.button(text="📍 Вказати адресу — сповіщення по будинку", callback_data=Nav(to="addr"))
         rows += [1]

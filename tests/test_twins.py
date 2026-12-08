@@ -697,3 +697,68 @@ class TwinVsDtekTests(unittest.IsolatedAsyncioTestCase):
         await notifier._twin_push(bot, twins.Push(1, self.ST, self.NUM, CH, "on"),
                                   {"event": f"{CH}:{self.now + 600}", "ts": self.now + 600}, "Калинова 47")
         self.assertEqual(bot.send_message.call_args_list[-1].kwargs.get("reply_to_message_id"), 77)
+
+
+class PickTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pick_list_sorted_and_limited(self):
+        import twins
+
+        now = int(time.time())
+        sens = {}
+        for i in range(12):
+            ch = f"svitlobot_s{i}"
+            sens[ch] = {"provider": "dtek", "grp": "1.1", "street": "вул. Т", "house": str(i),
+                        "lat": 48.50 + i * 0.001, "lon": 35.0}
+            await db.svitlobot_tg_upsert(ch, "dtek", "1.1", "on", now - 60)
+        sens["svitlobot_cek"] = {"provider": "cek", "grp": "1.1", "street": "вул. Т", "house": "99", "lat": 48.5, "lon": 35.0}
+        await db.svitlobot_tg_upsert("svitlobot_cek", "cek", "1.1", "on", now - 60)
+        await db.house_geo_set("вул. Дім", "1", 48.511, 35.0)  # найближчий — s11
+        with patch.object(twins, "sensors", return_value=sens):
+            await twins.geo_step(now)
+            items = await twins.pick_list("вул. Дім", "1", "dtek", now)
+        self.assertEqual(len(items), 8)
+        self.assertEqual(items[0][0], "svitlobot_s11")
+        self.assertEqual(items[0][1], "Т 11")
+        self.assertLess(items[0][2], items[1][2])
+        self.assertNotIn("svitlobot_cek", [i[0] for i in items])
+
+    async def test_pick_sets_manual_confirmed(self):
+        import twins
+
+        await twins.set_manual("вул. Дім", "1", CH)
+        self.assertEqual((await twins.best_link("вул. Дім", "1"))["manual"], 1)
+
+    def test_twin_pick_kb_marks_current_and_has_remove(self):
+        import keyboards as kb
+
+        m = kb.twin_pick_kb([("a", "Калинова 47", 1247), ("b", "Калинова 100", None)], current="a")
+        texts = [b.text for row in m.inline_keyboard for b in row]
+        self.assertEqual(texts[:2], ["✅ Калинова 47 · 1.2 км", "Калинова 100"])
+        self.assertIn("🗑 Прибрати близнюка", texts)
+
+    def test_settings_has_twin_button_with_address(self):
+        import keyboards as kb
+
+        u = {"grp": "14.1", "notify_on": 1, "notify_min": 15, "street": "вул. А", "house": "1"}
+        texts = [b.text for row in kb.settings_kb(u).inline_keyboard for b in row]
+        self.assertIn("🔗 Мій датчик-близнюк", texts)
+
+
+class PickHandlerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pick_handler_sets_manual_and_redraws(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+        import twins
+
+        await db.set_user(1, street="вул. Микитинська", house="14", grp="14.1")
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "on", int(time.time()) - 60)
+        msg = SimpleNamespace(edit_text=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch("twins.sensors", return_value=SENS):
+            await handlers.twin_pick(cb, kb.TwinPick(ch=CH))
+        self.assertEqual((await twins.best_link("вул. Микитинська", "14"))["channel"], CH)
+        markup = msg.edit_text.call_args.kwargs["reply_markup"]
+        self.assertTrue(any(b.text.startswith("✅ Калинова 47") for row in markup.inline_keyboard for b in row))
