@@ -10,6 +10,8 @@ import json
 import math
 import re
 import time
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import db
@@ -182,3 +184,151 @@ async def best_link(street: str, num: str) -> dict | None:
 def broke_manual_text(sensor_name: str) -> str:
     return (f"ℹ️ Датчик {sensor_name} двічі не збігся з твоїм будинком — пуші від нього вимкнув. "
             "Вибрати інший: ⚙️ Налаштування → «🔗 Мій датчик-близнюк».")
+
+
+# ---------- подія датчика -> пуші близнюкам і опитування сусідів ----------
+
+@dataclass
+class Push:
+    uid: int
+    street: str
+    num: str
+    channel: str
+    status: str  # off | on
+
+
+@dataclass
+class Poll:
+    uid: int
+    street: str
+    num: str
+    channel: str
+    event: str
+
+
+SEEN_KEY = "twin_seen"  # {канал: останній оброблений стан}
+
+
+async def pending_events(now: float) -> list[dict]:
+    """Зміни датчиків, на які пора реагувати: стан протримався TWIN_SETTLE_SEC («блимання» не рахуємо) і не старший
+    за TWIN_EVENT_MAX_AGE_SEC (після рестарту старе лише запам'ятовуємо). Новий датчик / перший запуск — без подій."""
+    from config import TWIN_EVENT_MAX_AGE_SEC, TWIN_SETTLE_SEC
+
+    raw = await db.kv_get(SEEN_KEY)
+    first = not raw
+    seen = json.loads(raw) if raw else {}
+    known = sensors()
+    out = []
+    for r in await db._all("SELECT channel, status, changed_at FROM svitlobot_tg WHERE status != ''"):
+        ch, st = r["channel"], r["status"]
+        if ch not in known or seen.get(ch) == st:
+            continue
+        if first or ch not in seen:
+            seen[ch] = st
+            continue
+        age = now - r["changed_at"]
+        if age < TWIN_SETTLE_SEC:
+            continue
+        seen[ch] = st
+        if age <= TWIN_EVENT_MAX_AGE_SEC:
+            out.append({"event": f"{ch}:{r['changed_at']}", "channel": ch, "status": st, "ts": r["changed_at"]})
+    await db.kv_set(SEEN_KEY, json.dumps(seen))
+    return out
+
+
+def _hour(now: float) -> float:
+    from config import TZ
+
+    t = datetime.fromtimestamp(now, TZ)
+    return t.hour + t.minute / 60
+
+
+def _off_slot(sch: dict, provider: str | None, grp: str | None, h: float):
+    """Слот «відключення за графіком», що йде зараз, або None."""
+    if not grp:
+        return None
+    slots = sch.get(provider or "dtek", {}).get("today", {}).get(grp, [])
+    return next((s for s in slots if s.kind == "off" and s.start <= h < s.end), None)
+
+
+def _quiet_now(user: dict, now: float) -> bool:
+    from config import TZ
+    from notifier import _quiet_hour
+
+    return bool(user.get("quiet")) and _quiet_hour(datetime.fromtimestamp(now, TZ).hour)
+
+
+async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tuple[list[Push], list[Poll]]:
+    """Що робити зі зміною датчика (без Telegram): кому пуш від близнюка, кого опитати. Правила — спека п. 4, 6."""
+    from config import TWIN_EARLY_ON_MIN, TWIN_POLL_MAX_HOUSES, TWIN_POLL_PER_HOUSE, TWIN_POLLS_PER_DAY
+
+    ch, status = ev["channel"], ev["status"]
+    sensor = sensors().get(ch)
+    if not sensor:
+        return [], []
+    h = _hour(now)
+    if status == "off" and _off_slot(sch, sensor.get("provider"), sensor.get("grp"), h):
+        return [], []  # група датчика вимкнена за графіком — це й так відомо
+    alive = ch in await alive_sensors(now)
+    pushes: list[Push] = []
+    by_house: dict[tuple[str, str], list[dict]] = {}
+    for u in users:
+        street, num, prov = u.get("street") or "", u.get("house") or "", u.get("provider") or "dtek"
+        if not street or not num or not u.get("notify_on", 1):
+            continue
+        link = await best_link(street, num)
+        mine = bool(link and link["channel"] == ch)
+        slot = _off_slot(sch, prov, u.get("grp"), h)
+        if status == "on":
+            if mine and (await db.kv_get(f"house:{u['id']}")
+                         or (slot and (slot.end - h) * 60 >= TWIN_EARLY_ON_MIN)):
+                pushes.append(Push(u["id"], street, num, ch, "on"))
+            continue
+        if slot:
+            continue  # будинок зараз без світла за графіком — збіг нічого не скаже
+        if mine:
+            if not await db.kv_get(f"house:{u['id']}"):
+                pushes.append(Push(u["id"], street, num, ch, "off"))
+            continue
+        mute = set(filter(None, (u.get("mute") or "").split(",")))
+        if not alive or mute & {"house", "poll"} or _quiet_now(u, now):
+            continue
+        pair = await db.twin_link_get(street, num, ch)
+        if pair and pair["state"] == "confirmed":
+            continue
+        if not await near(street, num, sensor["street"], sensor["house"], prov, sensor.get("provider")):
+            continue
+        if await db.twin_polls_today(u["id"], now - 86400) >= TWIN_POLLS_PER_DAY:
+            continue
+        by_house.setdefault((street, num), []).append(u)
+    polls: list[Poll] = []
+    ranked = []
+    for (street, num), us in by_house.items():
+        pair = await db.twin_link_get(street, num, ch)
+        ranked.append(((pair["agree"] + pair["disagree"]) if pair else 0, street, num, us))
+    ranked.sort(key=lambda x: x[0])
+    for _, street, num, us in ranked[:TWIN_POLL_MAX_HOUSES]:
+        room = TWIN_POLL_PER_HOUSE - await db.twin_polls_for_event_house(ev["event"], street, num)
+        polls += [Poll(u["id"], street, num, ch, ev["event"]) for u in us[:max(room, 0)]]
+    return pushes, polls
+
+
+_TYPE_PREFIX = re.compile(r"^(вул|просп|пров|бульв|б-р|ж/м|жм|наб|пл|узвіз|шосе|туп|проїзд|мкр)\.?\s+", re.I)
+
+
+def sensor_name(info: dict) -> str:
+    """«вул. Калинова», «47» -> «Калинова 47» — як люди називають датчик."""
+    return f"{_TYPE_PREFIX.sub('', info.get('street') or '')} {info.get('house') or ''}".strip()
+
+
+def push_text(status: str, street: str, num: str, name: str, agree: int) -> str:
+    if status == "off":
+        seen = f", збігся {agree} раз" if agree else ""
+        return (f"🏠 <b>Схоже, у твоєму будинку зникло світло</b>\n{street}, {num}\n"
+                f"<i>Датчик-близнюк {name}{seen}. Сайт ДТЕК покаже це пізніше.</i>")
+    return f"💡 <b>Схоже, у твоєму будинку з'явилося світло</b>\n<i>За датчиком-близнюком {name}.</i>"
+
+
+def poll_text(name: str) -> str:
+    return (f"💡 Датчик на {name} показує, що світло зникло. А у вас?\n\n"
+            "<i>Ваші відповіді вчать бота точніше й швидше повідомляти вам і сусідам.</i>")

@@ -1,4 +1,5 @@
 """Датчики-близнюки: дім без датчика ↔ сусідній датчик Світлобота, який гасне разом з ним."""
+import json
 import time
 import unittest
 
@@ -431,3 +432,72 @@ class MapCoordsTests(unittest.IsolatedAsyncioTestCase):
         await db.house_geo_set("вул. Калинова", "47", 48.5124, 35.0635)
         # реальний випадок власника: 1.25 км, датчик без підпису постачальника
         self.assertTrue(await twins.near("вул. Микитинська", "14", "вул. Калинова", "47", "dtek", None))
+
+
+class TwinCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        self.p = [patch("twins.sensors", return_value=SENS),
+                  patch("notifier.get_schedule", AsyncMock(return_value={"today": {}}))]
+        for p in self.p:
+            p.start()
+        self.bot = AsyncMock()
+        self.bot.send_message.return_value = SimpleNamespace(message_id=77)
+        self.now = time.time()
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "on", int(self.now - 3600))
+        import twins
+
+        await twins.pending_events(self.now - 600)  # бот уже бачив «світло є»
+
+    async def asyncTearDown(self):
+        for p in self.p:
+            p.stop()
+
+    def texts(self):
+        return [c.args[1] for c in self.bot.send_message.call_args_list]
+
+    async def test_off_then_on_opens_and_closes_house(self):
+        import notifier
+        import twins
+
+        await db.set_user(1, street="вул. Микитинська", house="14", grp="14.1")
+        await twins.set_manual("вул. Микитинська", "14", CH)
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "off", int(self.now - 120))
+        await notifier.twin_check(self.bot, self.now)
+        self.assertIn("зникло світло", self.texts()[-1])
+        self.assertIn("Калинова 47", self.texts()[-1])
+        rec = json.loads(await db.kv_get("house:1"))
+        self.assertEqual((rec["src"], rec["channel"], rec["start_ts"]), ("twin", CH, int(self.now - 120)))
+
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "on", int(self.now + 600))
+        await notifier.twin_check(self.bot, self.now + 700)
+        self.assertIn("з'явилося світло", self.texts()[-1])
+        self.assertFalse(await db.kv_get("house:1"))
+        closed = json.loads(await db.kv_get("twin_closed:1"))
+        self.assertEqual((closed["start_ts"], closed["end_ts"]), (int(self.now - 120), int(self.now + 600)))
+
+    async def test_poll_sent_with_buttons_and_recorded(self):
+        import notifier
+
+        await db.set_user(2, street="вул. Калинова", house="51", grp="16.1")
+        await db.svitlobot_tg_upsert(CH, "dtek", "16.1", "off", int(self.now - 120))
+        await notifier.twin_check(self.bot, self.now)
+        call = self.bot.send_message.call_args
+        self.assertIn("А у вас?", call.args[1])
+        self.assertIn("вчать бота", call.args[1])
+        buttons = [b.text for row in call.kwargs["reply_markup"].inline_keyboard for b in row]
+        self.assertEqual(buttons, ["🕯 Теж нема", "💡 У мене є", "🚶 Я не вдома"])
+        poll = await db.twin_poll_get(2, f"{CH}:{int(self.now - 120)}")
+        self.assertEqual((poll["street"], poll["num"], poll["message_id"]), ("вул. Калинова", "51", 77))
+
+    async def test_broken_manual_notice_sent_once(self):
+        import notifier
+
+        await db.set_user(3, street="вул. Микитинська", house="14", grp="14.1")
+        await db.kv_set("twin_notice:вул. Микитинська|14", CH)
+        await notifier.twin_check(self.bot, self.now)
+        await notifier.twin_check(self.bot, self.now + 15)
+        notices = [t for t in self.texts() if "двічі не збігся" in t]
+        self.assertEqual(len(notices), 1)

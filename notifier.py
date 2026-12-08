@@ -76,7 +76,7 @@ def muted(user: dict | None, cat: tuple[str, str | None] | None) -> bool:
 
 
 async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic | None = None,
-                cat: tuple[str, str | None] | None = None, reply_to: int | None = None):
+                cat: tuple[str, str | None] | None = None, reply_to: int | None = None, markup=None):
     """urgent — аварія в самому будинку людини (і відповідь на її ж дію): іде й у тихі години і без ліміту.
     photo — картинка графіка: текст іде підписом до неї (якщо влазить у ліміт підпису).
     cat — вид сповіщення (див. muted): вимкнене людиною не шлемо. -> надіслане повідомлення або None."""
@@ -102,17 +102,17 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic 
     try:
         if photo and caption_fits(text):
             msg = await bot.send_photo(uid, photo.file_id or BufferedInputFile(photo.png, "grafik.png"),
-                                       caption=text, reply_markup=kb.main_menu())
+                                       caption=text, reply_markup=markup or kb.main_menu())
             if not photo.file_id and msg.photo:  # далі тим самим людям — уже завантажене фото, без повторної заливки
                 photo.file_id = msg.photo[-1].file_id
         else:
             try:
-                msg = await bot.send_message(uid, photo.fallback(text) if photo else text, reply_markup=kb.main_menu(),
-                                             **reply)
+                msg = await bot.send_message(uid, photo.fallback(text) if photo else text,
+                                             reply_markup=markup or kb.main_menu(), **reply)
             except TelegramBadRequest:
                 if not reply:
                     raise
-                msg = await bot.send_message(uid, text, reply_markup=kb.main_menu())  # те повідомлення видалили
+                msg = await bot.send_message(uid, text, reply_markup=markup or kb.main_menu())  # те повідомлення видалили
         await db.bump("push")
         return msg
     except TelegramForbiddenError:
@@ -124,10 +124,10 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic 
     return None
 
 
-async def _edit(bot: Bot, uid: int, message_id: int, text: str) -> bool:
+async def _edit(bot: Bot, uid: int, message_id: int, text: str, markup=None) -> bool:
     """Оновити вже надіслане сповіщення (тихо, без нового звуку). False — не вийшло (старе / видалене)."""
     try:
-        await bot.edit_message_text(text, chat_id=uid, message_id=message_id, reply_markup=kb.main_menu())
+        await bot.edit_message_text(text, chat_id=uid, message_id=message_id, reply_markup=markup or kb.main_menu())
         await db.bump("push_edit")
         return True
     except TelegramBadRequest as e:
@@ -140,14 +140,14 @@ async def _edit(bot: Bot, uid: int, message_id: int, text: str) -> bool:
 
 
 async def _send_or_edit(bot: Bot, uid: int, key: str, text: str, *, cat, urgent: bool = False,
-                        max_age: int = 12 * 3600) -> None:
+                        max_age: int = 12 * 3600, markup=None) -> None:
     """Одне повідомлення на одну подію: є свіже надіслане під key — редагуємо його (без звуку), інакше нове."""
     prev = json.loads(await db.kv_get(key) or "null")
     if prev and time.time() - prev.get("ts", 0) < max_age and not muted(await db.get_user(uid), cat):
-        if await _edit(bot, uid, prev["id"], text):
+        if await _edit(bot, uid, prev["id"], text, markup):
             await db.kv_set(key, json.dumps({**prev, "text": text}, ensure_ascii=False))
             return
-    msg = await _send(bot, uid, text, urgent=urgent, cat=cat)
+    msg = await _send(bot, uid, text, urgent=urgent, cat=cat, markup=markup)
     if isinstance(mid := getattr(msg, "message_id", None), int):
         await db.kv_set(key, json.dumps({"id": mid, "ts": int(time.time()), "text": text}, ensure_ascii=False))
 
@@ -560,7 +560,7 @@ async def site_check(bot: Bot):
         log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))
 
 
-async def house_push(bot: Bot, uid: int, text: str, mode: str):
+async def house_push(bot: Bot, uid: int, text: str, mode: str, markup=None):
     """Будинок людини — одне повідомлення на одне відключення: «нема світла» — нове (зі звуком), «продовжено /
     скорочено» — правимо те саме (тихо, з історією змін), «світло з'явилось» — відповідь на нього (зі звуком),
     а саме повідомлення позначаємо завершеним. mode: off | upd | on | info."""
@@ -570,7 +570,7 @@ async def house_push(bot: Bot, uid: int, text: str, mode: str):
     elif mode in ("off", "upd"):
         if mode == "off":
             await db.kv_set(key, "")
-        await _send_or_edit(bot, uid, key, text, cat=("house", "off"), urgent=True, max_age=3 * 86400)
+        await _send_or_edit(bot, uid, key, text, cat=("house", "off"), urgent=True, max_age=3 * 86400, markup=markup)
     elif mode == "on":
         prev = json.loads(await db.kv_get(key) or "null")
         await db.kv_set(key, "")
@@ -579,7 +579,7 @@ async def house_push(bot: Bot, uid: int, text: str, mode: str):
             done = prev.get("text", "") + f"\n\n✅ <b>Світло з'явилося ≈ {datetime.now(TZ):%H:%M}</b>"
             if await _edit(bot, uid, prev["id"], done):
                 reply_to = prev["id"]
-        await _send(bot, uid, text, urgent=True, cat=("house", "on"), reply_to=reply_to)
+        await _send(bot, uid, text, urgent=True, cat=("house", "on"), reply_to=reply_to, markup=markup)
 
 
 _fast_mode = False
@@ -759,6 +759,65 @@ async def accuracy_check(bot: Bot):
     await insights.accuracy_sample(groups)
 
 
+async def twin_check(bot: Bot, now: float | None = None):
+    """Датчики-близнюки (twins.py): зміна датчика -> пуш будинкам-близнюкам і опитування сусідів; зламані ручні
+    зв'язки — одне повідомлення мешканцям."""
+    import twins
+
+    now = time.time() if now is None else now
+    for row in await db._all("SELECT k, v FROM kv WHERE k LIKE 'twin_notice:%' AND v != ''"):
+        street, num = row["k"].removeprefix("twin_notice:").split("|", 1)
+        name = twins.sensor_name(twins.sensors().get(row["v"]) or {"street": row["v"], "house": ""})
+        await db.kv_set(row["k"], "")
+        for u in await db._all("SELECT id FROM users WHERE street=? AND house=?", (street, num)):
+            await _send(bot, u["id"], twins.broke_manual_text(name), cat=("house", None))
+    events = await twins.pending_events(now)
+    if not events:
+        return
+    sch = {p: await get_schedule(provider=p) for p in db.PROVIDERS}
+    users = await db.users_with_address()
+    for ev in events:
+        pushes, polls = await twins.plan_event(ev, now, sch, users)
+        name = twins.sensor_name(twins.sensors()[ev["channel"]])
+        for p in pushes:
+            await _twin_push(bot, p, ev, name)
+        for p in polls:
+            try:
+                msg = await bot.send_message(p.uid, twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
+            except TelegramForbiddenError:
+                await db.set_user(p.uid, notify_on=0)
+                continue
+            except Exception as e:
+                log.warning("twin poll %s: %r", p.uid, e)
+                continue
+            await db.twin_poll_add(p.uid, ev["event"], p.street, p.num, p.channel, getattr(msg, "message_id", None))
+            await db.bump("twin_poll")
+
+
+async def _twin_push(bot: Bot, p, ev: dict, name: str):
+    """Пуш від близнюка — у тому ж механізмі «одне повідомлення на відключення будинку» (kv house:{uid})."""
+    import twins
+
+    link = await twins.best_link(p.street, p.num) or {}
+    await db.bump("twin_push")
+    if p.status == "off":
+        await house_push(bot, p.uid, twins.push_text("off", p.street, p.num, name, link.get("agree", 0)), "off",
+                         markup=kb.twin_push_kb(ev["event"], "off"))
+        await db.kv_set(f"house:{p.uid}", json.dumps(
+            {"src": "twin", "channel": p.channel, "event": ev["event"], "start_ts": ev["ts"], "start": "", "end": "",
+             "told": "", "ext": 0, "miss": 0, "hist": []}, ensure_ascii=False))
+        await dtek_site.log_outage(p.uid, True)
+        return
+    rec = json.loads(await db.kv_get(f"house:{p.uid}") or "null")
+    await house_push(bot, p.uid, twins.push_text("on", p.street, p.num, name, link.get("agree", 0)), "on",
+                     markup=kb.twin_push_kb(ev["event"], "on"))
+    if rec:
+        start = rec.get("start_ts") or dtek_site.dt_ts(rec.get("start") or "") or ev["ts"]
+        await db.kv_set(f"twin_closed:{p.uid}", json.dumps({"start_ts": int(start), "end_ts": ev["ts"]}))
+        await db.kv_set(f"house:{p.uid}", "")
+        await dtek_site.log_outage(p.uid, False)
+
+
 async def twin_geo(bot: Bot):
     """Координати адрес датчиків і будинків підписників — по одній за такт (Nominatim: ≤1 запит/с)."""
     import twins
@@ -773,7 +832,7 @@ async def loop(bot: Bot, every=60):
     n = 0
     while True:
         for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
-                    health.check, morning_digest, accuracy_check, twin_geo) + (
+                    health.check, morning_digest, accuracy_check, twin_check, twin_geo) + (
                 (tick,) if n % 4 == 0 else ()):
             try:
                 await job(bot)

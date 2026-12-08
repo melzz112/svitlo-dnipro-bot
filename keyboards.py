@@ -97,6 +97,32 @@ class Toggle(CallbackData, prefix="tgl"):
     what: str  # quiet | digest | m_<вид сповіщення> (sched, warn, group, house, off, on)
 
 
+class TwinVote(CallbackData, prefix="tw"):
+    """Відповідь про світло на подію датчика-близнюка. ev — подія з «@» замість «:» (двокрапка — роздільник)."""
+    ev: str
+    v: str  # off — теж нема, on — у мене є, away — не вдома; під пушем: has — у мене є світло, none — ще нема
+
+
+def twin_poll_kb(event: str):
+    b = InlineKeyboardBuilder()
+    ev = event.replace(":", "@")
+    b.button(text="🕯 Теж нема", callback_data=TwinVote(ev=ev, v="off"))
+    b.button(text="💡 У мене є", callback_data=TwinVote(ev=ev, v="on"))
+    b.button(text="🚶 Я не вдома", callback_data=TwinVote(ev=ev, v="away"))
+    b.adjust(2, 1)
+    return b.as_markup()
+
+
+def twin_push_kb(event: str, status: str):
+    b = InlineKeyboardBuilder()
+    ev = event.replace(":", "@")
+    if status == "off":
+        b.button(text="💡 У мене є світло", callback_data=TwinVote(ev=ev, v="has"))
+    else:
+        b.button(text="🕯 У мене ще нема", callback_data=TwinVote(ev=ev, v="none"))
+    return b.as_markup()
+
+
 class Notify(CallbackData, prefix="ntf"):
     value: int  # 0 = вимк/увімк, інакше хвилини
 
