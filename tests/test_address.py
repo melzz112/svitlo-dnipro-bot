@@ -81,6 +81,25 @@ class StreetMatchTests(unittest.TestCase):
             self.assertEqual(address.parse_text_address(text), exp, text)
         self.assertEqual(address.norm_house("134 корп. 1"), "134К1")
         self.assertEqual(address.norm_house("будинок 7"), "7")
+
+    def test_entrance(self):
+        """Під'їзд — частина адреси: у ДТЕК бувають «56/під.2», «56__ПІД_2_», «7А/под.1» з власною чергою."""
+        for text in ["Антоновича 56 під'їзд 2", "Антоновича 56, підїзд 2", "Антоновича 56 под 2",
+                     "Антоновича 56 під.2", "Антоновича 56 2 під'їзд", "Антоновича 56 2-й під'їзд",
+                     "Антоновича 56 подъезд 2", "Антоновича 56/під.2", "Антоновича 56 кв 7 під'їзд 2"]:
+            street, house = address.parse_text_address(text)
+            self.assertEqual(street, "Антоновича", text)
+            self.assertEqual(address.norm_house(house), "56/ПІД.2", text)
+        self.assertEqual(address.parse_text_address("Соколина 12 кв 4"), ("Соколина", "12"))
+        for raw in ["56/під.2", "56__ПІД_2_", "56/ПІД. 2", "56 під'їзд 2", "56/под.2", "56 підїзд 2"]:
+            self.assertEqual(address.norm_house(raw), "56/ПІД.2", raw)
+        self.assertEqual(address.norm_house("7А/под.1"), "7А/ПІД.1")
+        site = {"56": 1, "56/під.1": 2, "56__ПІД_2_": 3}
+        self.assertEqual(address.find_house(site, "56 під'їзд 2"), ("56__ПІД_2_", 3))
+        self.assertEqual(address.find_house(site, "56 під 1"), ("56/під.1", 2))
+        # ДТЕК не ділить будинок на під'їзди — беремо сам будинок
+        self.assertEqual(address.find_house(site, "56 під'їзд 5"), ("56", 1))
+        self.assertEqual(address.find_house({"8": 1}, "8 під 3"), ("8", 1))
         self.assertEqual(address.match_street("при мыру", ["вул. Миру", "просп. Миру"]), "просп. Миру")
 
     def test_other_town(self):
@@ -197,6 +216,12 @@ class LookupTests(DbCase):
         self.assertEqual((await db.find_house("вул. Січових Стрільців", "89б"))["num"], "89/Б")
         self.assertEqual((await db.find_house("вул. Січових Стрільців", "89/Б"))["num"], "89/Б")
         self.assertIsNone(await db.find_house("вул. Січових Стрільців", "89/1"))
+
+    async def test_db_find_house_entrance(self):
+        await db.upsert_streets(["вул. Антоновича Володимира"])
+        await db.save_houses("вул. Антоновича Володимира", [("56", ["15.1"], ""), ("56/під.2", ["12.1"], "")])
+        self.assertEqual((await db.find_house("вул. Антоновича Володимира", "56 під'їзд 2"))["groups"], ["12.1"])
+        self.assertEqual((await db.find_house("вул. Антоновича Володимира", "56 під'їзд 3"))["num"], "56")
 
     async def test_finds_street_from_page_list_and_house_group(self):
         posts, p = mock_site({"просп. Дмитра Яворницького": yavornytskoho()})

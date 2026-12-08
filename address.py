@@ -212,10 +212,16 @@ def guess_dtek_names(query: str) -> list[str]:
     return [f"{t} {core}"] if t else [f"вул. {core}", f"просп. {core}", f"пров. {core}"]
 
 
+# Під'їзд у номері: «56/під.2», «56__ПІД_2_», «7А/под.1», «56 під'їзд 2» -> «56/ПІД.2»
+_ENTRANCE_UP = re.compile(r"[\s_/,]*(?:ПІД'?Ї?ЗД|ПІДЪЕЗД|ПОД'?Ъ?ЕЗД|ПОД'?ЇЗД|ПІД|ПОД)\.?[\s_]*(\d+)[\s_]*$")
+ENTRANCE_SEP = "/ПІД."
+
+
 def norm_house(h: str) -> str:
-    """«14 а» / «14-а» / «14a» -> «14А»; «14/2» лишається; «буд. 5» -> «5»."""
+    """«14 а» / «14-а» / «14a» -> «14А»; «14/2» лишається; «буд. 5» -> «5»; «56 під'їзд 2» -> «56/ПІД.2»."""
     s = _norm_text(str(h)).upper().translate(_LAT_TO_CYR)
     s = re.sub(r"^(БУДИНОК|БУД|ДОМ|Д)\.?\s*", "", s)
+    s = _ENTRANCE_UP.sub(lambda m: ENTRANCE_SEP + m.group(1), s)
     s = re.sub(r"\s*КОРП(?:УС)?\.?\s*", "К", s)  # «134 корп. 1» = «134 К1» = «134/к.1»
     s = re.sub(r"\s*([/\\])\s*", "/", s)
     s = re.sub(r"(\d)[\s-]+([А-ЯІЇЄҐ])\b", r"\1\2", s)
@@ -244,6 +250,8 @@ def find_house(houses: dict, house: str):
         for num, data in houses.items():
             if house_key(num) == key:
                 return num, data
+    if ENTRANCE_SEP in want:  # ДТЕК не ділить будинок на під'їзди — тоді сам будинок
+        return find_house(houses, want.split(ENTRANCE_SEP)[0])
     return None
 
 
@@ -314,6 +322,7 @@ def parse_text_address(text: str) -> tuple[str, str | None]:
     """«просп. Яворницького, 3» -> ("просп. Яворницького", "3"); без номера -> (вулиця, None)."""
     t = _norm_text(text)
     t = re.sub(r"(?i)\b(м\.?|місто|г\.?|город)\s*дніпро\b,?|\bдніпро\b,?|\bднепр\b,?", " ", t).strip(" ,")
+    t, entrance = _cut_entrance(t)
     t = re.sub(r"(?i)[,\s]+(кв|квартира|под|під'їзд|подъезд)\.?\s*\d+.*$", "", t)
     t = re.sub(r"(?i)([а-яіїєґ'’]{3,})(\d)", r"\1 \2", t)  # «Дмитранка42а» -> «Дмитранка 42а»
     t = re.sub(r"(?i)(\d[а-яіїєґ])([а-яіїєґ]{4,})", r"\1 \2", t)  # «69апідгородне» -> «69а підгородне»
@@ -321,7 +330,23 @@ def parse_text_address(text: str) -> tuple[str, str | None]:
     m = _TEXT_RE.match(t)
     street, house = (m.group("street"), m.group("house")) if m else (t, None)
     street = _drop_place_prefix(_NOISE.sub("", street.strip(" ,")))
+    if house and entrance:
+        house = f"{house.strip()} під.{entrance}"
     return street.strip(" ,"), (house.strip() if house else None)
+
+
+_ENTR_WORD = r"(?:під'?ї?зд|підъезд|под'?ъ?езд|под'?їзд|під|под)"
+_ENTR_AFTER = re.compile(r"(?i)[,\s/]+" + _ENTR_WORD + r"\.?\s*(\d+)(?![\w'])")  # «під'їзд 2», «/під.2»
+_ENTR_BEFORE = re.compile(r"(?i)[,\s]+(\d+)\s*-?\s*(?:й|ий|ій)?\s+" + _ENTR_WORD + r"(?![\w'])")  # «2-й під'їзд»
+
+
+def _cut_entrance(t: str) -> tuple[str, str | None]:
+    """Під'їзд з тексту адреси -> (текст без нього, номер під'їзду): у ДТЕК під'їзди бувають у різних чергах."""
+    for rx in (_ENTR_AFTER, _ENTR_BEFORE):
+        m = rx.search(t)
+        if m and re.search(r"\d", t[:m.start()]):  # перед під'їздом має бути номер будинку
+            return (t[:m.start()] + t[m.end():]).strip(" ,"), m.group(1)
+    return t, None
 
 
 # ---------- геокодування ----------

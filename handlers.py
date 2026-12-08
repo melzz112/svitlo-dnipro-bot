@@ -76,7 +76,7 @@ def _menu_text(u: dict) -> str:
     if _no_queue(u):
         return (f"⚡ <b>Світло Дніпро</b>\n{_pname(u)} · 🏠 {escape(u['street'])}, {escape(u['house'])} (без черги)\n\n"
                 "Обери, що показати:")
-    return MENU_TEXT.format(prov=_pname(u), grp=u["grp"] or "—")
+    return MENU_TEXT.format(prov=_pname(u), grp=" + ".join(db.user_groups(u)) or "—")
 
 
 async def edit(cb: CallbackQuery, text: str, markup):
@@ -214,7 +214,7 @@ async def start(m: Message, state: FSMContext):
 
 @router.callback_query(kb.SetProvider.filter())
 async def set_provider(cb: CallbackQuery, callback_data: kb.SetProvider):
-    await db.set_user(cb.from_user.id, provider=callback_data.code)
+    await db.set_user(cb.from_user.id, provider=callback_data.code, grp_extra="")
     u = await db.get_user(cb.from_user.id)
     await edit(cb, PICK_TEXT.format(prov=_pname(u)), kb.groups_kb(u["grp"], _prov(u)))
 
@@ -225,7 +225,9 @@ async def set_group(cb: CallbackQuery, callback_data: kb.SetGroup):
         await _ack(cb)
         return
     G.register([callback_data.code])
-    await db.set_user(cb.from_user.id, grp=callback_data.code)
+    # обрав сам — інші черги будинку прибираємо; якщо обрав одну з черг свого будинку, сайт її не перепише
+    await db.set_user(cb.from_user.id, grp=callback_data.code, grp_extra="")
+    await db.kv_set(f"grp_pin:{cb.from_user.id}", "1")
     await edit(cb, _menu_text(await db.get_user(cb.from_user.id)), kb.main_menu())
 
 
@@ -260,6 +262,8 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
     slots = schedule.groups.get(u["grp"])
     png = day_image(slots, now_h() if day == "today" else None)
     text = f"🏢 {_pname(u)}\n" + day_text(u["grp"], slots, title)
+    for g in db.user_groups(u)[1:]:  # інші черги будинку — текстом під картинкою першої
+        text += "\n\n" + day_text(g, schedule.groups.get(g), title, grid=True)
     if em:  # графік показуємо завжди, але з попередженням, що під час екстрених він може не діяти
         text = f"{em}\n\n" + text
     if slots and await db.get_emergency(_prov(u)):
@@ -302,11 +306,14 @@ async def now(cb: CallbackQuery):
     if not (u := await _need_group(cb)):
         return
     clock = datetime.now(TZ).strftime("%H:%M")
-    text = f"⚡ <b>{_pname(u)} · група {u['grp']}</b> · {clock}\n\n"
+    grps = db.user_groups(u)
+    text = f"⚡ <b>{_pname(u)} · {'група' if len(grps) == 1 else 'групи'} {' + '.join(grps)}</b> · {clock}\n\n"
     if house := await house_block(u, ask=True):  # найточніше — що сайт ДТЕК каже саме про твій будинок
         text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
     else:
         text += await verdict(u["grp"], _prov(u))
+    for g in grps[1:]:  # інші черги будинку
+        text += f"\n\n🏢 <b>Група {g}</b>\n" + await verdict(g, _prov(u), brief=True)
     await edit(cb, text, kb.now_kb(await _outages_count(u)))
 
 
@@ -772,7 +779,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     if h.cek:  # сайт ДТЕК позначив будинок як ЦЕК
         cek_grp = dtek_site.cek_group(h)
         if cek_grp:
-            await db.set_user(uid, provider="cek", grp=cek_grp, street="", house="")
+            await db.set_user(uid, provider="cek", grp=cek_grp, grp_extra="", street="", house="")
             await m.answer(
                 f"🏠 {escape(res.street)}, {escape(h.num)}\nЗа даними сайту ДТЕК твій будинок обслуговує <b>ЦЕК</b> · "
                 f"група <b>{cek_grp}</b>. Поставив ЦЕК {cek_grp}.\n\nℹ️ Сповіщень саме по будинку для ЦЕК поки немає — "
@@ -785,10 +792,11 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
             u = await db.get_user(uid)
             await m.answer(PICK_TEXT.format(prov="ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
         return
-    grp = h.groups[0] if h.groups else None
-    # будинок без черги — групу прибираємо: стежимо саме за будинком (за ним опитуємо його вулицю)
-    await db.set_user(uid, street=res.street, house=h.num, provider="dtek", grp=grp)
-    grp_line = f"🏢 ДТЕК · група <b>{grp}</b>" if grp else GRP_NONE_LINE
+    # будинок без черги — групу прибираємо: стежимо саме за будинком (за ним опитуємо його вулицю);
+    # кілька черг (якому під'їзду яка — ДТЕК не каже) — стежимо за всіма
+    await db.set_user(uid, street=res.street, house=h.num, provider="dtek", **dtek_site.group_fields(h.groups))
+    await db.kv_set(f"grp_pin:{uid}", "")
+    grp_line = dtek_site.group_line(h.groups) or GRP_NONE_LINE
     if local:  # з довідника — черга відома, а чи є зараз світло, покаже найближча перевірка сайту
         await db.kv_set(f"house:{uid}", "")
         await db.kv_set(f"house_seen:{uid}", "")

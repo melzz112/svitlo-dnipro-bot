@@ -165,13 +165,17 @@ def import_from(src: str, dst: str, prune: bool = False):
             "ON CONFLICT(raw_name) DO UPDATE SET last_polled_at=MAX(COALESCE(last_polled_at, 0), "
             "COALESCE(excluded.last_polled_at, 0))"
         )
+        seed_cols = {r[1] for r in con.execute("PRAGMA seed.table_info(dtek_houses)")}
+        grps = "h.grps" if "grps" in seed_cols else "''"  # старий сідер не знав про кілька черг будинку
         con.execute(
-            "INSERT INTO dtek_houses(street_id, house_raw, house_norm, operator, group_name, is_no_queue, updated_at) "
-            "SELECT d.id, h.house_raw, h.house_norm, h.operator, h.group_name, h.is_no_queue, h.updated_at "
+            "INSERT INTO dtek_houses(street_id, house_raw, house_norm, operator, group_name, is_no_queue, grps, updated_at) "
+            f"SELECT d.id, h.house_raw, h.house_norm, h.operator, h.group_name, h.is_no_queue, {grps}, h.updated_at "
             "FROM seed.dtek_houses h JOIN seed.dtek_streets s ON s.id=h.street_id "
             "JOIN main.dtek_streets d ON d.raw_name=s.raw_name WHERE true "
             "ON CONFLICT(street_id, house_norm) DO UPDATE SET house_raw=excluded.house_raw, operator=excluded.operator, "
-            "group_name=excluded.group_name, is_no_queue=excluded.is_no_queue, updated_at=excluded.updated_at "
+            "group_name=excluded.group_name, is_no_queue=excluded.is_no_queue, updated_at=excluded.updated_at, "
+            "grps=CASE WHEN excluded.grps!='' OR excluded.group_name IS NOT dtek_houses.group_name "
+            "THEN excluded.grps ELSE dtek_houses.grps END "
             "WHERE excluded.updated_at >= dtek_houses.updated_at"
         )
     if prune:

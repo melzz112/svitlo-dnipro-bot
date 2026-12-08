@@ -175,19 +175,24 @@ async def tick(bot: Bot):
         for u in users:
             if not u["notify_on"] or _prov(u) != prov:
                 continue
-            for text, pic in changes.get(u["grp"], []):
-                await _send(bot, u["id"], text, photo=pic, cat=("sched", None))
-                await asyncio.sleep(0.05)
+            grps = db.user_groups(u)  # у будинку з кількома чергами — про кожну
+            for g in grps:
+                for text, pic in changes.get(g, []):
+                    await _send(bot, u["id"], text, photo=pic, cat=("sched", None))
+                    await asyncio.sleep(0.05)
             # 2) попередження перед відключенням — шлемо і під час екстрених (так просять користувачі)
-            for s in days["today"].groups.get(u["grp"], []):
-                if s.kind != "off":
-                    continue
-                left = (s.start - t) * 60
-                if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{today}:{u['id']}:{prov}:{s.start}"):
-                    await _send(
-                        bot, u["id"], f"🔔 Через {int(left)} хв вимкнуть світло ({hm(s.start)}–{hm(s.end)}). Заряджай павербанк!",
-                        cat=("warn", "off"),
-                    )
+            for g in grps:
+                for s in days["today"].groups.get(g, []):
+                    if s.kind != "off":
+                        continue
+                    left = (s.start - t) * 60
+                    if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{today}:{u['id']}:{prov}:{s.start}"):
+                        who = f" у групі {g}" if len(grps) > 1 else ""
+                        await _send(
+                            bot, u["id"], f"🔔 Через {int(left)} хв вимкнуть світло{who} ({hm(s.start)}–{hm(s.end)}). "
+                                          "Заряджай павербанк!",
+                            cat=("warn", "off"),
+                        )
 
 
 def change_text(c, name: str, emergency: bool = False, now: float | None = None) -> tuple[str, Pic | None]:
@@ -297,7 +302,7 @@ async def send_alerts(bot: Bot):
                         continue
                     await mark_on(prov, a["grp"])
         for u in users:
-            if _matches(prov, u) and (a["grp"] == "*" or a["grp"] == u["grp"]):
+            if _matches(prov, u) and (a["grp"] == "*" or a["grp"] in db.user_groups(u)):
                 await _send(bot, u["id"], a["text"] + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
                             cat=("group", a["kind"] if a["kind"] in MUTE_DIRS else None))
                 await asyncio.sleep(0.05)  # ліміт Telegram ~30 повідомлень/с
@@ -386,7 +391,7 @@ async def crowd_check(bot: Bot):
 
             users = users if users is not None else [u for u in await db.users_with_group() if u["notify_on"]]
             for u in users:
-                if u["grp"] == grp and _prov(u) == prov:
+                if grp in db.user_groups(u) and _prov(u) == prov:
                     await _send(bot, u["id"], text, cat=("group", new))
                     await asyncio.sleep(0.05)
             log.info("crowd %s %s -> %s (%d on / %d off)", prov, grp, new, n_on, n_off)
@@ -458,12 +463,15 @@ async def _finish_address(u: dict, street: str, h) -> str:
                 "Перевір номер (⚙️ Налаштування → 📍) — або твій будинок обслуговує ЦЕК, тоді обери групу вручну.")
     if h.cek:
         grp = dtek_site.cek_group(h)
-        await db.set_user(u["id"], addr_q="", provider="cek", street="", house="", **({"grp": grp} if grp else {}))
+        await db.set_user(u["id"], addr_q="", provider="cek", street="", house="", grp_extra="",
+                          **({"grp": grp} if grp else {}))
         return (f"🏠 {escape(street)}, {escape(h.num)}\nЗа даними сайту ДТЕК твій будинок обслуговує <b>ЦЕК</b>"
                 + (f" · група <b>{grp}</b>. Поставив ЦЕК {grp}." if grp else ". Обери групу ЦЕК вручну (є в рахунку)."))
-    grp = h.groups[0] if h.groups else None
-    await db.set_user(u["id"], addr_q="", provider="dtek", street=street, house=h.num, **({"grp": grp} if grp else {}))
-    grp_line = f"🏢 ДТЕК · група <b>{grp}</b>" if grp else "🏢 ДТЕК · у цього будинку на сайті ДТЕК черги немає — стежу за самим будинком"
+    fields = dtek_site.group_fields(h.groups) if h.groups else {}
+    await db.set_user(u["id"], addr_q="", provider="dtek", street=street, house=h.num, **fields)
+    await db.kv_set(f"grp_pin:{u['id']}", "")
+    grp_line = (dtek_site.group_line(h.groups)
+                or "🏢 ДТЕК · у цього будинку на сайті ДТЕК черги немає — стежу за самим будинком")
     return (f"✅ <b>Знайшов твій будинок!</b>\n🏠 {escape(street)}, {escape(h.num)}\n{grp_line}\n\n"
             "Тепер стежу за ним на сайті ДТЕК і напишу, щойно буде аварія, продовження чи світло повернеться.")
 
@@ -596,7 +604,7 @@ async def poll_interval(addr_users: list[dict]) -> int:
         elif any([await db.kv_get(f"house:{u['id']}") for u in addr_users]):
             reason = "у підписника нема світла"
         else:
-            for g in {u["grp"] for u in addr_users if u.get("grp")}:
+            for g in {g for u in addr_users for g in db.user_groups(u)}:
                 if await db.active_incidents("dtek", g):
                     reason = f"аварія по черзі {g}"
                     break
@@ -711,7 +719,7 @@ async def svitlobot_check(bot: Bot):
             await mark_on(c.provider, c.grp)
         text = svitlobot.notify_text(c, db.PROVIDER_NAME[c.provider]) + "\n\n<i>За даними датчиків Світлобота</i>"
         for u in users:
-            if u["grp"] == c.grp and _prov(u) == c.provider:
+            if c.grp in db.user_groups(u) and _prov(u) == c.provider:
                 if await db.kv_get(f"house:{u['id']}"):
                     continue  # про свій будинок людина вже знає (близнюк чи сайт ДТЕК) — групою не дублюємо
                 await _send(bot, u["id"], text, cat=("group", "off" if c.state == svitlobot.OFF else "on"))
@@ -727,10 +735,11 @@ async def digest_text(u: dict) -> str:
         lines += ["", house]
     if grp:
         days = await providers.get_schedule_days(prov)
-        lines += ["", f"🏢 {name}\n" + day_text(grp, days["today"].groups.get(grp), "Сьогодні")]
         now = datetime.now(TZ)
-        for inc in (await db.active_incidents(prov, grp, int(now.timestamp())))[:2]:
-            lines.append(status.incident_line(inc, now))
+        for g in db.user_groups(u):  # у будинку з кількома чергами — графік кожної
+            lines += ["", f"🏢 {name}\n" + day_text(g, days["today"].groups.get(g), "Сьогодні")]
+            for inc in (await db.active_incidents(prov, g, int(now.timestamp())))[:2]:
+                lines.append(status.incident_line(inc, now))
     if await db.get_emergency(prov):
         lines += ["", "🚨 У Дніпрі діють екстрені відключення — графік може не діяти"]
     return "\n".join(lines)

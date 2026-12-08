@@ -19,6 +19,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from html import escape
 
 import dtek_http
 import groups as G
@@ -508,6 +509,56 @@ def resolve_pending(probe_: Probe, pending: list[dict], cands: dict[int, list[st
     return out
 
 
+def groups_text(groups: list[str]) -> str:
+    """["13.1", "17.1", "18.1"] -> «<b>13.1</b>, <b>17.1</b> і <b>18.1</b>»."""
+    b = [f"<b>{g}</b>" for g in groups]
+    return " і ".join([", ".join(b[:-1]), b[-1]]) if len(b) > 1 else "".join(b)
+
+
+MULTI_NOTE = ("ℹ️ На сайті ДТЕК у твого будинку кілька черг, а якому під'їзду яка — ДТЕК не вказує. "
+              "Тож я стежу за всіма й попереджу про кожну.")
+
+
+def group_line(groups: list[str]) -> str | None:
+    """Рядок «🏢 ДТЕК · група …» для повідомлень про адресу; None — у будинку черги немає."""
+    if not groups:
+        return None
+    if len(groups) == 1:
+        return f"🏢 ДТЕК · група <b>{groups[0]}</b>"
+    return f"🏢 ДТЕК · групи {groups_text(groups)}\n{MULTI_NOTE}"
+
+
+def group_fields(groups: list[str]) -> dict:
+    """Черги будинку -> поля users: перша — grp, решта — grp_extra."""
+    return {"grp": groups[0] if groups else None, "grp_extra": ",".join(groups[1:])}
+
+
+async def sync_groups(u: dict, groups: list[str], street: str, num: str) -> str | None:
+    """Черги будинку з сайту -> групи людини. -> текст повідомлення, якщо щось змінилось.
+    Людина сама обрала одну з черг будинку (grp_pin) — її вибір не чіпаємо."""
+    import db
+
+    if not groups:
+        return None
+    cur = db.user_groups(u)
+    if set(cur) == set(groups):
+        return None
+    if u.get("grp") in groups and await db.kv_get(f"grp_pin:{u['id']}"):
+        return None
+    keep = u["grp"] if u.get("grp") in groups else groups[0]
+    fields = group_fields([keep] + [g for g in groups if g != keep])
+    await db.set_user(u["id"], **fields)
+    where = f"твій будинок ({escape(street)}, {escape(num)})"
+    if keep != u.get("grp"):
+        was = f"було {u['grp']}" if u.get("grp") else "раніше черги не було"
+        what = f"у групі <b>{keep}</b>" if len(groups) == 1 else f"у групах {groups_text(groups)}"
+        return (f"ℹ️ За даними ДТЕК {where} тепер {what} ({was}). Я оновив групу в налаштуваннях."
+                + (f"\n\n{MULTI_NOTE}" if len(groups) > 1 else ""))
+    if len(groups) > 1:
+        return f"ℹ️ За даними ДТЕК {where} у групах {groups_text(groups)}.\n\n{MULTI_NOTE}"
+    return f"ℹ️ За даними ДТЕК {where} тепер лише в групі <b>{keep}</b>. Стежу за нею."
+
+
 async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, str]]:
     """Будинки користувачів, які вказали адресу -> особисті пуші [(user_id, текст, вид)] + стан для «Зараз».
     Вид: off — нове відключення (нове повідомлення), upd — продовжили / скоротили (правимо те саме повідомлення,
@@ -535,11 +586,8 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
             {"kind": h.kind, "reason": reason(h) if h.kind else "", "start": h.start, "end": h.end, "ts": now,
              "groups": h.groups, "street": street, "num": num}, ensure_ascii=False,
         ))
-        if h.groups and h.groups[0] != u.get("grp"):  # ДТЕК переніс будинок в іншу чергу / дав чергу будинку без черги
-            await db.set_user(u["id"], grp=h.groups[0])
-            was = f"було {u['grp']}" if u.get("grp") else "раніше черги не було"
-            out.append((u["id"], f"ℹ️ За даними ДТЕК твій будинок ({street}, {num}) тепер у групі <b>{h.groups[0]}</b> "
-                                 f"({was}). Я оновив групу в налаштуваннях.", "info"))
+        if text := await sync_groups(u, h.groups, street, num):  # ДТЕК переніс будинок / дав чергу / кілька черг
+            out.append((u["id"], text, "info"))
         prev = json.loads(await db.kv_get(f"house:{u['id']}") or "null")
         twin = (prev or {}).get("src", "").startswith("twin")  # відключення відкрив датчик-близнюк (twins.py)
         if off and not prev and await _twin_already_closed(u["id"], h.start):

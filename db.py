@@ -148,7 +148,10 @@ MIGRATIONS = [
     ("users", "quiet", "0"),  # тихі години вночі: лише пуші про аварію в самому будинку
     ("users", "src", "''"),  # звідки прийшла нова людина: параметр /start (t.me/bot?start=ads) — для оцінки реклами
     ("users", "mute", "''"),  # які сповіщення людина вимкнула: sched,warn,group,house,off,on (через кому)
-    ("users", "digest", "0"),  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
+    ("users", "digest", "0"),
+    # інші черги будинку через кому: у ~7% будинків на сайті ДТЕК 2–3 черги, і хто в якій — ДТЕК не каже
+    ("users", "grp_extra", "''"),
+    ("dtek_houses", "grps", "''"),  # усі черги будинку через кому («13.1,17.1»); group_name — перша з них  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
 ]
 
 PROVIDERS = ("dtek", "cek")
@@ -168,7 +171,24 @@ async def init():
                 pass
         await db.commit()
         await _migrate_houses(db, old_houses)
+        await _backfill_house_groups(db)
     await load_known_groups()
+
+
+async def _backfill_house_groups(db):
+    """Разово: усі черги будинків з останньої перевірки сайту (site_houses) -> dtek_houses.grps.
+    Раніше довідник тримав лише першу чергу будинку."""
+    async with db.execute("SELECT v FROM kv WHERE k='grps_backfill'") as cur:
+        if await cur.fetchone():
+            return
+    await db.execute(
+        "UPDATE dtek_houses SET grps=(SELECT sh.groups FROM site_houses sh JOIN dtek_streets s ON s.raw_name=sh.street "
+        "WHERE s.id=dtek_houses.street_id AND sh.num=dtek_houses.house_raw AND COALESCE(sh.cek,'')='' AND sh.groups LIKE '%,%') "
+        "WHERE grps='' AND operator='dtek' AND EXISTS(SELECT 1 FROM site_houses sh JOIN dtek_streets s "
+        "ON s.raw_name=sh.street WHERE s.id=dtek_houses.street_id AND sh.num=dtek_houses.house_raw AND COALESCE(sh.cek,'')='' "
+        "AND sh.groups LIKE '%,%')")
+    await db.execute("INSERT OR REPLACE INTO kv(k, v) VALUES('grps_backfill', '1')")
+    await db.commit()
 
 
 async def _old_houses(db) -> list[tuple] | None:
@@ -258,6 +278,12 @@ async def set_user(uid, **fields):
         await _exec(f"UPDATE users SET {k}=? WHERE id=?", (v, uid))
 
 
+def user_groups(u: dict) -> list[str]:
+    """Усі черги людини: обрана + інші черги її будинку (у будинку з кількома чергами стежимо за всіма)."""
+    out = [u["grp"]] if u.get("grp") else []
+    return out + [g for g in (u.get("grp_extra") or "").split(",") if g and g not in out]
+
+
 async def users_with_group():
     return await _all("SELECT * FROM users WHERE grp IS NOT NULL")
 
@@ -273,16 +299,17 @@ async def users_addr_pending():
 
 
 # --- довідник вулиць і будинків сайту ДТЕК (адреса знаходиться за 0 запитів до сайту) ---
-def _house_row(num: str, grps: list[str], cek: str) -> tuple[str, str, str, str | None, int]:
-    """Будинок з відповіді сайту -> (house_raw, house_norm, operator, group_name, is_no_queue)."""
+def _house_row(num: str, grps: list[str], cek: str) -> tuple[str, str, str, str | None, int, str]:
+    """Будинок з відповіді сайту -> (house_raw, house_norm, operator, group_name, is_no_queue, grps)."""
     import groups as G
     from address import norm_house
 
     if cek:
-        grp, operator = G.from_cek(cek), "cek"
+        grp, operator, all_ = G.from_cek(cek), "cek", []
     else:
-        grp, operator = next(iter(G.sort(g for g in grps if G.is_group(g))), None), "dtek"
-    return str(num), norm_house(num), operator, grp, int(grp is None)
+        all_ = G.sort(g for g in grps if G.is_group(g))
+        grp, operator = next(iter(all_), None), "dtek"
+    return str(num), norm_house(num), operator, grp, int(grp is None), ",".join(all_)
 
 
 async def _upsert_streets(db, names) -> int:
@@ -306,10 +333,10 @@ async def _save_houses(db, street: str, houses, polled_at: int | None, updated_a
     sid = await _street_id(db, street)
     now = int(updated_at or time.time())
     await db.executemany(
-        "INSERT INTO dtek_houses(street_id, house_raw, house_norm, operator, group_name, is_no_queue, updated_at) "
-        "VALUES(?,?,?,?,?,?,?) ON CONFLICT(street_id, house_norm) DO UPDATE SET house_raw=excluded.house_raw, "
+        "INSERT INTO dtek_houses(street_id, house_raw, house_norm, operator, group_name, is_no_queue, grps, updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(street_id, house_norm) DO UPDATE SET house_raw=excluded.house_raw, "
         "operator=excluded.operator, group_name=excluded.group_name, is_no_queue=excluded.is_no_queue, "
-        "updated_at=excluded.updated_at",
+        "grps=excluded.grps, updated_at=excluded.updated_at",
         [(sid, *_house_row(num, grps, cek), now) for num, grps, cek in houses],
     )
     if polled_at:
@@ -350,7 +377,8 @@ async def unpolled_streets() -> list[str]:
 
 def _cached(r: dict) -> dict:
     cek = r["operator"] == "cek"
-    return {"num": r["house_raw"], "groups": [r["group_name"]] if r["group_name"] and not cek else [],
+    grps = [g for g in (r.get("grps") or "").split(",") if g] or ([r["group_name"]] if r["group_name"] else [])
+    return {"num": r["house_raw"], "groups": [] if cek else grps,
             "cek": (f"ЦЕК {r['group_name'] or ''}".strip() if cek else ""), "operator": r["operator"],
             "group_name": r["group_name"], "is_no_queue": r["is_no_queue"], "ts": r["updated_at"]}
 
@@ -365,7 +393,7 @@ async def cached_houses(street: str) -> list[dict]:
 
 async def find_house(street: str, house: str) -> dict | None:
     """Будинок з довідника за нормалізованим номером — без жодного запиту до сайту."""
-    from address import has_letter, house_key, norm_house
+    from address import ENTRANCE_SEP, has_letter, house_key, norm_house
 
     want = norm_house(house)
     rows = await _all(_HOUSE_SQL + " AND h.house_norm=?", (street, want))
@@ -374,6 +402,8 @@ async def find_house(street: str, house: str) -> dict | None:
         digits = re.match(r"\d*", want).group()
         rows = [r for r in await _all(_HOUSE_SQL + " AND h.house_norm LIKE ?", (street, digits + "%"))
                 if house_key(r["house_norm"]) == key]
+    if not rows and ENTRANCE_SEP in want:  # ДТЕК не ділить будинок на під'їзди — тоді сам будинок
+        return await find_house(street, want.split(ENTRANCE_SEP)[0])
     return _cached(rows[0]) if rows else None
 
 
@@ -459,8 +489,8 @@ async def addr_fails(limit: int = 10) -> list[dict]:
 
 
 async def users_in_group(operator: str, grp: str) -> list[dict]:
-    return await _all("SELECT * FROM users WHERE grp=? AND COALESCE(provider,'dtek')=? AND notify_on=1",
-                      (grp, operator))
+    return await _all("SELECT * FROM users WHERE (grp=? OR ','||grp_extra||',' LIKE '%,'||?||',%') "
+                      "AND COALESCE(provider,'dtek')=? AND notify_on=1", (grp, grp, operator))
 
 
 # --- аварії по чергах: одне зведене сповіщення групі на (черга, причина, кінець) ---
