@@ -81,3 +81,61 @@ class SensorAddressTests(unittest.TestCase):
             got = twins.sensors(p)
         self.assertEqual(list(got), ["svitlobot_kalinova_47"])
         self.assertEqual(got["svitlobot_kalinova_47"]["street"], "вул. Калинова")
+
+
+class GeoTests(unittest.IsolatedAsyncioTestCase):
+    def test_distance_m(self):
+        import twins
+
+        # 0.0045° широти ≈ 500 м
+        self.assertAlmostEqual(twins.distance_m((48.45, 35.04), (48.4545, 35.04)), 500, delta=5)
+
+    async def test_near_by_distance(self):
+        import twins
+
+        await db.house_geo_set("вул. Нікітіна", "14", 48.4500, 35.0400)
+        await db.house_geo_set("вул. Калинова", "47", 48.4530, 35.0400)  # ≈ 330 м
+        await db.house_geo_set("вул. Далека", "1", 48.4700, 35.0400)  # ≈ 2.2 км
+        self.assertTrue(await twins.near("вул. Нікітіна", "14", "вул. Калинова", "47", "dtek", "dtek"))
+        self.assertFalse(await twins.near("вул. Нікітіна", "14", "вул. Далека", "1", "dtek", "dtek"))
+
+    async def test_near_falls_back_to_street(self):
+        import twins
+
+        await db.house_geo_set("вул. Калинова", "100", None, None)  # геокодер не знайшов
+        self.assertTrue(await twins.near("вул. Калинова", "82", "вул. Калинова", "100", "dtek", "dtek"))
+        self.assertFalse(await twins.near("вул. Нікітіна", "14", "вул. Калинова", "100", "dtek", "dtek"))
+
+    async def test_near_other_provider_false(self):
+        import twins
+
+        await db.house_geo_set("вул. Нікітіна", "14", 48.4500, 35.0400)
+        await db.house_geo_set("вул. Калинова", "47", 48.4501, 35.0400)
+        self.assertFalse(await twins.near("вул. Нікітіна", "14", "вул. Калинова", "47", "dtek", "cek"))
+
+    async def test_geo_step_marks_not_found(self):
+        from unittest.mock import AsyncMock, patch
+
+        import twins
+
+        sens = {"svitlobot_kalinova_47": {"provider": "dtek", "grp": "3.1", "street": "вул. Калинова", "house": "47"}}
+        geo = AsyncMock(return_value=None)
+        now = time.time()
+        with patch.object(twins, "sensors", return_value=sens), patch("address.forward_geocode", geo):
+            self.assertTrue(await twins.geo_step(now))
+            self.assertFalse(await twins.geo_step(now + 10 * DAY))  # не знайдено — не питаємо знову 30 днів
+            self.assertTrue(await twins.geo_step(now + 31 * DAY))
+        self.assertEqual(geo.await_count, 2)
+        self.assertIsNone((await db.house_geo_get("вул. Калинова", "47"))["lat"])
+
+    async def test_geo_step_subscriber_houses_after_sensors(self):
+        from unittest.mock import AsyncMock, patch
+
+        import twins
+
+        await db.set_user(5, street="вул. Нікітіна", house="14")
+        geo = AsyncMock(return_value=(48.45, 35.04))
+        with patch.object(twins, "sensors", return_value={}), patch("address.forward_geocode", geo):
+            self.assertTrue(await twins.geo_step(time.time()))
+        geo.assert_awaited_once_with("вул. Нікітіна", "14")
+        self.assertEqual((await db.house_geo_get("вул. Нікітіна", "14"))["lat"], 48.45)

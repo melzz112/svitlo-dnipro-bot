@@ -7,8 +7,13 @@
 Специфікація: docs/superpowers/specs/2026-12-08-sensor-twins-design.md.
 """
 import json
+import math
 import re
+import time
 from pathlib import Path
+
+import db
+from config import TWIN_NEAR_M
 
 CHANNELS_PATH = Path(__file__).with_name("svitlobot_channels.json")
 
@@ -36,3 +41,51 @@ def sensors(path: Path = CHANNELS_PATH) -> dict[str, dict]:
     except (OSError, ValueError):
         return {}
     return {ch: v for ch, v in raw.items() if v.get("street") and v.get("house")}
+
+
+# ---------- координати адрес і «поруч» ----------
+GEO_RETRY_SEC = 30 * 86400  # адресу, якої геокодер не знайшов, питаємо знову не раніше
+
+
+def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * 6371000 * math.asin(math.sqrt(h))
+
+
+async def _coords(street: str, num: str) -> tuple[float, float] | None:
+    g = await db.house_geo_get(street, num)
+    return (g["lat"], g["lon"]) if g and g["lat"] is not None else None
+
+
+async def near(street: str, num: str, s_street: str, s_house: str, provider_house: str, provider_sensor: str) -> bool:
+    """Будинок поруч з датчиком: той самий постачальник і ≤ TWIN_NEAR_M (без координат — та сама вулиця)."""
+    if provider_house != provider_sensor:
+        return False
+    a, b = await _coords(street, num), await _coords(s_street, s_house)
+    if a and b:
+        return distance_m(a, b) <= TWIN_NEAR_M
+    return street == s_street
+
+
+async def _geo_todo(now: float) -> tuple[str, str] | None:
+    wanted = [(s["street"], s["house"]) for s in sensors().values()]
+    wanted += [(u["street"], u["house"]) for u in await db.users_with_address()]
+    for street, num in dict.fromkeys(wanted):
+        g = await db.house_geo_get(street, num)
+        if not g or (g["lat"] is None and now - g["ts"] >= GEO_RETRY_SEC):
+            return street, num
+    return None
+
+
+async def geo_step(now: float | None = None) -> bool:
+    """Одна адреса за виклик: спершу датчики, далі будинки підписників. True — щось геокодували."""
+    import address
+
+    now = time.time() if now is None else now
+    todo = await _geo_todo(now)
+    if not todo:
+        return False
+    found = await address.forward_geocode(*todo)
+    await db.house_geo_set(*todo, *(found or (None, None)))
+    return True

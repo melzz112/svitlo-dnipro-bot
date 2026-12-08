@@ -347,3 +347,26 @@ async def reverse_geocode(lat: float, lon: float) -> tuple[str | None, str | Non
     road = a.get("road") or a.get("pedestrian") or a.get("residential") or a.get("square")
     city = a.get("city") or a.get("town") or a.get("village")
     return road, a.get("house_number"), city
+
+
+SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+
+
+async def forward_geocode(street: str, num: str) -> tuple[float, float] | None:
+    """Адреса будинку (як на сайті ДТЕК) -> (lat, lon) або None. Лише адреси будинків, не люди; ≤1 запит/с."""
+    global _geo_last
+    q_street = _TYPE_RE.sub(" ", street).strip()  # «вул. Калинова» -> «Калинова»: OSM пише тип інакше
+    async with _geo_lock:
+        wait = 1.1 - (time.monotonic() - _geo_last)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _geo_last = time.monotonic()
+        params = {"format": "jsonv2", "street": f"{num} {q_street}", "city": "Дніпро", "country": "Україна",
+                  "limit": 1, "accept-language": "uk"}
+        async with httpx.AsyncClient(timeout=10, headers={"User-Agent": USER_AGENT}) as c:
+            r = await c.get(SEARCH_URL, params=params)
+            r.raise_for_status()
+    found = r.json()
+    if not found:
+        return None
+    return float(found[0]["lat"]), float(found[0]["lon"])

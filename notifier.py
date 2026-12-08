@@ -759,6 +759,13 @@ async def accuracy_check(bot: Bot):
     await insights.accuracy_sample(groups)
 
 
+async def twin_geo(bot: Bot):
+    """Координати адрес датчиків і будинків підписників — по одній за такт (Nominatim: ≤1 запит/с)."""
+    import twins
+
+    await twins.geo_step()
+
+
 async def loop(bot: Bot, every=60):
     """Сайт ДТЕК — раз на хвилину; аварії, «люди пишуть» і екстрені — кожні 15 с; графік — раз на хвилину."""
     asyncio.create_task(directory_refresh.run(bot))  # оновлення довідника (/db) — своїм темпом
@@ -766,7 +773,7 @@ async def loop(bot: Bot, every=60):
     n = 0
     while True:
         for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
-                    health.check, morning_digest, accuracy_check) + (
+                    health.check, morning_digest, accuracy_check, twin_geo) + (
                 (tick,) if n % 4 == 0 else ()):
             try:
                 await job(bot)
