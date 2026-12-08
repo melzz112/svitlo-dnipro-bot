@@ -328,8 +328,7 @@ async def verdict(grp: str, provider: str, brief: bool = False) -> str:
     # 3) факти — по рядку на джерело, коротко: датчики, сайт ДТЕК / канали, люди, графік
     if sensors := svitlobot.status_line(await svitlobot.group_state(provider, grp)):
         lines.append(sensors)  # фактичний стан за датчиками в будинках групи
-    site_part = await partial_outage(grp, provider, None, None, now)
-    prefix = "🚧 Аварія" if site_part else "🚨 Сайт ДТЕК"
+    prefix = share_prefix(await _site_group(grp, now) if provider == "dtek" else None)
     if share := await _group_share(grp, now, prefix, streets=not brief) if provider == "dtek" else None:
         lines.append(share)  # екстрене хоч на кількох адресах групи — пуш усім не шлемо, але показуємо завжди
         if alert and alert.get("src") != "dteksite":
@@ -369,6 +368,14 @@ async def _site_group(grp: str, now: datetime) -> dict | None:
     if not s or now.timestamp() - s.get("ts", 0) > FRESH_SEC:
         return None
     return s
+
+
+def share_prefix(s: dict | None) -> str:
+    """Що саме на адресах групи — замість безликого «Сайт ДТЕК»: здебільшого екстрене чи аварії/ремонти."""
+    s = s or {}
+    em = s.get("off", 0)
+    out = s.get("out", em)  # старий підсумок без «out» — лише екстрене
+    return "🚨 Екстрені" if out and em * 2 >= out else "🚧 Аварії"
 
 
 def _site_until(s: dict, now: datetime) -> str | None:

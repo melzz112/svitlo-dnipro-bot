@@ -635,7 +635,7 @@ class PartialOutageWordingTests(DbCase):
         self.assertIn("екстрене лише на частині адрес групи", text)
         self.assertNotIn("Світла немає", text)
         self.assertNotIn("офіційно — відключення до", text)
-        self.assertIn("🚧 Аварія: 222 з 575 адрес до", text)  # час — при адресах
+        self.assertIn("🚨 Екстрені: 222 з 575 адрес до", text)  # час — при адресах
 
     async def test_time_kept_when_whole_group_is_off(self):
         G.register(NEW_QUEUES)
@@ -1037,7 +1037,7 @@ class Group181ScenarioTests(DbCase):
         self.assertIn("🟢 <b>Світло є</b>", text)
         self.assertIn("відключення скінчилось о 10:30", text)  # пост о 09:24 був про слот 04:00–10:30
         self.assertNotIn("Світла немає", text)
-        self.assertIn("🚧 Аварія: 9 з 63 адрес", text)
+        self.assertIn("🚨 Екстрені: 9 з 63 адрес", text)
         self.assertIn("до <b>12:30</b> · вул. 20-річчя Перемоги", text)
         self.assertIn("далі <b>13:00–19:30</b>", text)
 

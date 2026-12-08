@@ -47,6 +47,12 @@ def test_summary_counts_whole_group_with_streets():
     run(go())
 
 
+def test_share_prefix_names_outage_kind():
+    assert status.share_prefix({"out": 1210, "off": 0}) == "🚧 Аварії"  # самі аварії/ремонти
+    assert status.share_prefix({"out": 6, "off": 5}) == "🚨 Екстрені"
+    assert status.share_prefix(None) == "🚧 Аварії"
+
+
 def test_share_line_mentions_rest_of_streets():
     async def go():
         for i in range(5):

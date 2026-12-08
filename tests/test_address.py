@@ -302,7 +302,7 @@ class HouseWatchTests(DbCase):
         self.assertIsNone(await db.last_alert("off", "1.2", 60, "dtek"))  # групі пуша немає
         with patch.object(status, "get_schedule", AsyncMock(return_value={"today": {"1.2": []}})):
             text = await status.verdict("1.2", "dtek")
-        self.assertIn("🚧 Аварія: 3 з 20 адрес до <b>18:05", text)
+        self.assertIn("🚨 Екстрені: 3 з 20 адрес до <b>18:05", text)
         self.assertIn("🟢 <b>Світло має бути</b>", text)  # 3 з 20 — не вся група
         self.assertIn("· вул. Х", text)
         self.assertNotIn("та ін.", text)
