@@ -213,45 +213,93 @@ def _parse_svb_msg(text: str) -> str | None:
     return "off" if m.group(1) == "🔴" else "on"
 
 
-async def _join_svb_channels(client, channels: dict[str, dict]) -> list:
-    global _svb_map, _svb_id_map
-    from telethon.errors import FloodWaitError
+_svb_tasks: set = set()  # фонові задачі тримаємо, щоб їх не прибрав збирач сміття
+_svb_flood_until = 0.0  # Telegram заборонив вступати в канали до цього часу (time.time())
+SVB_FLOOD_MAX_WAIT = 300  # довший flood wait не чекаємо в циклі — пробуємо пізніше у фоні
+
+
+def _keep(coro):
+    t = asyncio.create_task(coro)
+    _svb_tasks.add(t)
+    t.add_done_callback(_svb_tasks.discard)
+    return t
+
+
+def _register_svb(ent, username: str):
     from telethon.utils import get_peer_id
 
+    _svb_id_map[ent.id] = username
+    try:
+        _svb_id_map[get_peer_id(ent)] = username  # event.chat_id — «помічений» id каналу
+    except Exception:
+        _svb_id_map[int(f"-100{ent.id}")] = username
+    if getattr(ent, "title", None):  # «Світлобот | Калинова 47» — адреса датчика для близнюків
+        _keep(db.kv_set(f"svb_title:{username}", ent.title))
+
+
+def _is_svb_chat(event) -> bool:
+    """Фільтр постів: канали, додані пізніше (вступ у фоні), теж ловимо."""
+    return event.chat_id in _svb_id_map
+
+
+async def _register_joined_svb(client, channels: dict[str, dict]) -> list:
+    """Канали датчиків, де ми вже є (список діалогів), — без жодного запиту на вступ. -> їх entity."""
+    global _svb_map
     _svb_map = channels
+    by_lower = {k.lower(): k for k in channels}
     entities = []
-    pause = 5
+    async for d in client.iter_dialogs():
+        username = by_lower.get((getattr(d.entity, "username", None) or "").lower())
+        if username and not getattr(d.entity, "left", False):
+            _register_svb(d.entity, username)
+            entities.append(d.entity)
+    log.info("svitlobot: уже підписано на %d/%d каналів", len(entities), len(channels))
+    return entities
 
-    def _register(ent, username):
-        _svb_id_map[ent.id] = username
-        _svb_id_map[get_peer_id(ent)] = username  # event.chat_id uses marked peer ID
-        if getattr(ent, "title", None):  # «Світлобот | Калинова 47» — адреса датчика для близнюків
-            asyncio.create_task(db.kv_set(f"svb_title:{username}", ent.title))
 
-    for username, info in channels.items():
-        try:
-            ent = await client.get_entity(f"@{username}")
-            await client(JoinChannelRequest(ent))
-            entities.append(ent)
-            _register(ent, username)
-            pause = 5
-        except FloodWaitError as e:
-            wait = e.seconds + 5
-            log.warning("svitlobot join %s: flood wait %ds", username, wait)
-            await asyncio.sleep(wait)
+async def _join_missing_svb(client, channels: dict[str, dict], joined: list | None = None) -> bool:
+    """Вступ у канали, де нас ще немає. True — усі на місці; False — Telegram дав довгий flood wait
+    (час у _svb_flood_until), решту — пізніше."""
+    global _svb_flood_until
+    from telethon.errors import FloodWaitError
+
+    have = set(_svb_id_map.values())
+    for username in channels:
+        if username in have:
+            continue
+        for attempt in (1, 2):
             try:
                 ent = await client.get_entity(f"@{username}")
                 await client(JoinChannelRequest(ent))
-                entities.append(ent)
-                _register(ent, username)
-            except Exception as e2:
-                log.warning("svitlobot join %s retry: %r", username, e2)
-            pause = 10
-        except Exception as e:
-            log.warning("svitlobot join %s: %r", username, e)
-        await asyncio.sleep(pause)
-    log.info("svitlobot: підписано на %d/%d каналів", len(entities), len(channels))
-    return entities
+                _register_svb(ent, username)
+                if joined is not None:
+                    joined.append(ent)
+                break
+            except FloodWaitError as e:
+                if e.seconds > SVB_FLOOD_MAX_WAIT or attempt == 2:
+                    _svb_flood_until = time.time() + e.seconds + 5
+                    log.warning("svitlobot join %s: flood wait %ds — решту пізніше", username, e.seconds)
+                    return False
+                await asyncio.sleep(e.seconds + 5)
+            except Exception as e:
+                log.warning("svitlobot join %s: %r", username, e)
+                break
+        await asyncio.sleep(5)
+    return True
+
+
+async def _svb_background(client, channels: dict[str, dict], entities: list):
+    """Стан підписаних каналів одразу, далі — вступ у решту без блокування (flood wait чекаємо тут)."""
+    await _backfill_svb(client, entities)
+    while True:
+        joined: list = []
+        done = await _join_missing_svb(client, channels, joined)
+        if joined:
+            await _backfill_svb(client, joined)
+        if done:
+            log.info("svitlobot: підписано на %d/%d каналів", len(set(_svb_id_map.values())), len(channels))
+            return
+        await asyncio.sleep(max(60.0, _svb_flood_until - time.time()))
 
 
 async def _backfill_svb(client, entities: list):
@@ -361,10 +409,10 @@ async def main():
 
     svb_entities = []
     if svb_channels:
-        svb_entities = await _join_svb_channels(client, svb_channels)
-        if svb_entities:
-            await _backfill_svb(client, svb_entities)
-            client.add_event_handler(_on_svb_post, events.NewMessage(chats=svb_entities))
+        # пости датчиків — одразу; вступ у нові канали йде у фоні (flood wait не зупиняє решту)
+        svb_entities = await _register_joined_svb(client, svb_channels)
+        client.add_event_handler(_on_svb_post, events.NewMessage(func=_is_svb_chat))
+        _keep(_svb_background(client, svb_channels, svb_entities))
 
     log.info("Слухаю: %d каналів, %d чатів, %d svitlobot", len(channels), len(user_chats), len(svb_entities))
     await client.run_until_disconnected()
