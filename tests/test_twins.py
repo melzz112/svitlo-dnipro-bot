@@ -1045,3 +1045,31 @@ class PickPagingTests(unittest.IsolatedAsyncioTestCase):
             await handlers.twin_page(cb, kb.TwinPage(page=0))
         texts = [b.text for row in msg.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
         self.assertTrue(texts[0].startswith("✅ Т 11"))
+
+
+class SyncGroupsTests(unittest.TestCase):
+    def test_mismatch_reported_fixed_only_on_request(self):
+        import sqlite3
+
+        from scripts.fill_sensor_addresses import sync_groups
+
+        conn = sqlite3.connect(":memory:")
+        conn.executescript("""
+            CREATE TABLE dtek_streets(id INTEGER PRIMARY KEY, raw_name TEXT);
+            CREATE TABLE dtek_houses(street_id INTEGER, house_norm TEXT, group_name TEXT);
+            INSERT INTO dtek_streets VALUES (1, 'вул. Калинова');
+            INSERT INTO dtek_houses VALUES (1, '47', '14.1'), (1, '1', '3.1');
+        """)
+        channels = {
+            "svitlobot_kalinova_47": {"provider": "dtek", "grp": "16.1", "street": "вул. Калинова", "house": "47"},
+            "svitlobot_same": {"provider": "dtek", "grp": "3.1", "street": "вул. Калинова", "house": "1"},
+            "svitlobot_map": {"provider": "dtek", "grp": "5.1", "street": "вул. Калинова", "house": "47",
+                              "addr_src": "map"},
+            "svitlobot_cek": {"provider": "cek", "grp": "1.1", "street": "вул. Калинова", "house": "47"},
+            "svitlobot_noaddr": {"provider": "dtek", "grp": "2.1"},
+        }
+        self.assertEqual(sync_groups(channels, conn), [("svitlobot_kalinova_47", "16.1", "14.1")])
+        self.assertEqual(channels["svitlobot_kalinova_47"]["grp"], "16.1")  # без --fix-groups лише показуємо
+        sync_groups(channels, conn, {"svitlobot_kalinova_47"})
+        self.assertEqual(channels["svitlobot_kalinova_47"]["grp"], "14.1")
+        self.assertEqual(channels["svitlobot_map"]["grp"], "5.1")

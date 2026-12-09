@@ -5,8 +5,14 @@
     python scripts/fill_sensor_addresses.py --db-path dtek_seed.db --points points.txt --write
 
 --points — точки з карти svitlobot.in.ua/map (рядок «slug|адреса|lat|lon|D14.1 або C1.1 або -»): точна адреса й
-координати від самого Світлобота; нові канали додаються в список (юзербот підпишеться після перезапуску), група — з
-карти, а якщо там «-» — з довідника ДТЕК за адресою.
+координати від самого Світлобота; нові канали додаються в список (юзербот підпишеться після перезапуску).
+
+Група — з карти Світлобота (її колись вписав власник датчика), а якщо там «-» — з довідника ДТЕК за адресою.
+Група на Світлоботі буває застарілою (Калинова 47 там 16.1, а на сайті ДТЕК і за фактом — 14.1), але й довідник
+не завжди правий щодо самого датчика (адреса з назви каналу може бути неточною). Тому кожен запуск лише показує
+розбіжності, а міняє групу тільки для каналів з --fix-groups, перевірених руками (сайт ДТЕК / історія датчика):
+
+    python scripts/fill_sensor_addresses.py --db-path dtek_fresh.db --fix-groups svitlobot_kalinova_47 --write
 
 Береться назва каналу («svitlobot_kalinova_47»), латиниця -> кирилиця, вулиця шукається в довіднику dtek_streets.
 Канали, де street/house уже є, не чіпаємо. «НЕ ЗНАЙДЕНО» — дописати руками (поля "street" і "house").
@@ -65,6 +71,21 @@ def _house_group(conn, street: str, house: str) -> str | None:
     return row[0] if row else None
 
 
+def sync_groups(channels: dict, conn, fix: set[str] = frozenset()) -> list[tuple[str, str | None, str]]:
+    """Датчики ДТЕК з адресою, чия група не збігається з довідником ДТЕК для цього будинку: [(канал, було, довідник)].
+    Міняє групу лише каналам з fix. Адреси «з карти» (addr_src) і датчики ЦЕК пропускаємо."""
+    changed = []
+    for ch, info in channels.items():
+        if info.get("provider") == "cek" or info.get("addr_src") or not (info.get("street") and info.get("house")):
+            continue
+        g = _house_group(conn, info["street"], info["house"])
+        if g and g != info.get("grp"):
+            changed.append((ch, info.get("grp"), g))
+            if ch in fix:
+                info["provider"], info["grp"] = "dtek", g
+    return changed
+
+
 def merge_points(channels: dict, points_path: str, streets: list[str], conn) -> None:
     """Точки з карти Світлобота -> svitlobot_channels.json: адреса, координати, нові канали."""
     import re
@@ -101,6 +122,7 @@ def main():
     ap.add_argument("--db-path", required=True, help="БД з довідником dtek_streets")
     ap.add_argument("--points", help="точки з карти Світлобота: slug|адреса|lat|lon|група")
     ap.add_argument("--write", action="store_true", help="дописати знайдене в svitlobot_channels.json")
+    ap.add_argument("--fix-groups", default="", help="канали через кому: взяти групу з довідника ДТЕК")
     args = ap.parse_args()
 
     streets = [r[0] for r in sqlite3.connect(args.db_path).execute("SELECT raw_name FROM dtek_streets")]
@@ -109,6 +131,9 @@ def main():
     channels = json.loads(CHANNELS_PATH.read_text(encoding="utf-8"))
     if args.points:
         merge_points(channels, args.points, streets, sqlite3.connect(args.db_path))
+    fix = set(filter(None, args.fix_groups.split(",")))
+    for ch, was, now in sync_groups(channels, sqlite3.connect(args.db_path), fix):
+        print(f"{ch:40} група {was}, у довіднику ДТЕК {now}" + (" -> виправлено" if ch in fix else ""))
     found = 0
     for ch, info in channels.items():
         if info.get("street") and info.get("house"):
