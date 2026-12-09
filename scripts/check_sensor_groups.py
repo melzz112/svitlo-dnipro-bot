@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from address import norm_house  # noqa: E402
+from address import find_house  # noqa: E402
 from twins import CHANNELS_PATH  # noqa: E402
 
 
@@ -25,7 +25,7 @@ def compare(channels: dict, houses: list) -> list[dict]:
     no_street. many — у будинку кілька черг і записана серед них; many_diff — записаної серед них немає."""
     by_street: dict[str, dict[str, object]] = {}
     for h in houses:
-        by_street.setdefault(h.street, {})[norm_house(h.num)] = h
+        by_street.setdefault(h.street, {})[h.num] = h
     out = []
     for ch, info in channels.items():
         street, num = info.get("street"), info.get("house")
@@ -34,9 +34,10 @@ def compare(channels: dict, houses: list) -> list[dict]:
         row = {"ch": ch, "street": street, "house": num, "was": info.get("grp"), "site": [], "cek": False}
         if street not in by_street:
             row["verdict"] = "no_street"
-        elif (h := by_street[street].get(norm_house(num))) is None:
+        elif (found := find_house(by_street[street], num)) is None:  # «11Б» на сайті — «11/Б»
             row["verdict"] = "no_house"
         else:
+            h = found[1]
             row["site"], row["cek"] = list(h.groups), bool(h.cek)
             if h.cek and not h.groups:
                 row["verdict"] = "cek"

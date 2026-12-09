@@ -59,9 +59,8 @@
   "svitlobot_dnipro_polya129b": {
     "provider": "dtek",
     "grp": "15.1",
-    "street": "пр. Поля",
-    "house": "129Б",
-    "addr_src": "map",
+    "street": "просп. Поля Олександра",
+    "house": "129/Б",
     "lat": 48.4356,
     "lon": 35.0156
   },
@@ -134,9 +133,8 @@
   "svitlobot_simfer19a": {
     "provider": "dtek",
     "grp": "17.1",
-    "street": "Сімферопольска",
-    "house": "19А",
-    "addr_src": "map",
+    "street": "вул. Сімферопольська",
+    "house": "19/А",
     "lat": 48.4484,
     "lon": 35.0666
   },
@@ -193,9 +191,8 @@
   "svitlobot_Pokrovskyi3A": {
     "provider": "dtek",
     "grp": "13.1",
-    "street": "жм Покровський",
-    "house": "3А",
-    "addr_src": "map",
+    "street": "ж/м Покровський",
+    "house": "3/А",
     "lat": 48.4841,
     "lon": 34.9166
   },
@@ -250,11 +247,10 @@
     "lon": 34.9905
   },
   "svitlobot_zpsh2_dp_ua": {
-    "provider": "cek",
-    "grp": "4.2",
-    "street": "Запорізьке шосе",
-    "house": "2А",
-    "addr_src": "map",
+    "provider": "dtek",
+    "grp": "15.1",
+    "street": "шосе Запорізьке",
+    "house": "2/А",
     "lat": 48.4245,
     "lon": 35.0207
   },
@@ -327,9 +323,8 @@
   "svitlobot_poly42a": {
     "provider": "dtek",
     "grp": "15.1",
-    "street": "О. Поля",
-    "house": "42А",
-    "addr_src": "map",
+    "street": "просп. Олександра Поля",
+    "house": "42/А",
     "lat": 48.4574,
     "lon": 35.0232
   },
@@ -360,9 +355,8 @@
   "svitlobot_Pokrovskyi3P": {
     "provider": "dtek",
     "grp": "13.1",
-    "street": "жм Покровський",
-    "house": "3П.",
-    "addr_src": "map",
+    "street": "ж/м Покровський",
+    "house": "3/П",
     "lat": 48.4827,
     "lon": 34.9156
   },
@@ -394,8 +388,7 @@
     "provider": "dtek",
     "grp": "13.1",
     "street": "ж/м Покровський",
-    "house": "3Е",
-    "addr_src": "map",
+    "house": "3/Е",
     "lat": 48.4836,
     "lon": 34.9142
   },
@@ -418,9 +411,8 @@
   "svitlobot_Irpinska4a": {
     "provider": "dtek",
     "grp": "17.1",
-    "street": "Ірпінська",
-    "house": "4А",
-    "addr_src": "map",
+    "street": "вул. Ірпінська",
+    "house": "4/А",
     "lat": 48.4247,
     "lon": 35.0327
   },
@@ -460,8 +452,7 @@
     "provider": "dtek",
     "grp": "13.1",
     "street": "ж/м Покровський",
-    "house": "22А",
-    "addr_src": "map",
+    "house": "22/А",
     "lat": 48.4832,
     "lon": 34.9201
   },
@@ -486,9 +477,8 @@
   "svitlobot_dteksavchenko": {
     "provider": "dtek",
     "grp": "15.1",
-    "street": "Савченка",
+    "street": "вул. Чорновола В’ячеслава",
     "house": "82",
-    "addr_src": "map",
     "lat": 48.4581,
     "lon": 35.0138
   },
@@ -543,9 +533,8 @@
   "svitlobot_prkalnyshevskogo3": {
     "provider": "dtek",
     "grp": "16.1",
-    "street": "Петра Калнишевського",
+    "street": "просп. Калнишевського Петра",
     "house": "3",
-    "addr_src": "map",
     "lat": 48.5132,
     "lon": 35.0868
   },
@@ -615,8 +604,7 @@
     "provider": "dtek",
     "grp": "13.1",
     "street": "вул. Робоча",
-    "house": "24А",
-    "addr_src": "map",
+    "house": "24/А",
     "lat": 48.4635,
     "lon": 35.0075
   },
@@ -664,17 +652,15 @@
     "provider": "dtek",
     "grp": "16.1",
     "street": "вул. Калинова",
-    "house": "11Б",
-    "addr_src": "map",
+    "house": "11/Б",
     "lat": 48.5108,
     "lon": 35.0776
   },
   "svitlobot_topolya10": {
     "provider": "dtek",
     "grp": "17.1",
-    "street": "мкр. Тополя",
-    "house": "2",
-    "addr_src": "map",
+    "street": "ж/м Тополя-2",
+    "house": "10",
     "lat": 48.3944,
     "lon": 35.022
   },
@@ -874,13 +860,12 @@
     "grp": "13.1"
   },
   "svitlobot_kluchi": {
-    "street": "Мелітопольска",
+    "street": "вул. Мелітопольська",
     "house": "15",
-    "addr_src": "map",
     "lat": 48.5422,
     "lon": 35.0822,
     "provider": "dtek",
-    "grp": "16.1"
+    "grp": "14.1"
   },
   "svitlobot_dom112": {
     "street": "вул. Ізмаїла Срезневського",
@@ -924,10 +909,11 @@
   },
   "svitlobot_SvetDoma1": {
     "street": "вул. Янтарна",
-    "house": "83К2",
-    "addr_src": "map",
+    "house": "83/К.2",
     "lat": 48.5297,
-    "lon": 35.0468
+    "lon": 35.0468,
+    "provider": "dtek",
+    "grp": "14.1"
   },
   "svitlobot_Feodosiyvsky": {
     "street": "вул. Горовця Юрія",
@@ -939,9 +925,10 @@
   },
   "svitlobot_pan": {
     "street": "вул. Панікахи",
-    "house": "77А",
-    "addr_src": "map",
+    "house": "77/А",
     "lat": 48.3934,
-    "lon": 35.0312
+    "lon": 35.0312,
+    "provider": "dtek",
+    "grp": "17.1"
   }
 }
