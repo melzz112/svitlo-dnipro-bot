@@ -823,7 +823,7 @@ async def _twin_push(bot: Bot, p, ev: dict, name: str):
     link = await twins.best_link(p.street, p.num) or {}
     await db.bump("twin_push")
     if p.status == "off":
-        await house_push(bot, p.uid, twins.push_text("off", p.street, p.num, name, link.get("agree", 0)), "off",
+        await house_push(bot, p.uid, twins.push_text("off", p.street, p.num, name, link.get("agree", 0), p.sched_end), "off",
                          markup=kb.twin_push_kb(ev["event"], "off"))
         await db.kv_set(f"house:{p.uid}", json.dumps(
             {"src": "twin", "channel": p.channel, "event": ev["event"], "start_ts": ev["ts"], "start": "", "end": "",

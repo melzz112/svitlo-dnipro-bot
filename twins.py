@@ -195,6 +195,7 @@ class Push:
     num: str
     channel: str
     status: str  # off | on
+    sched_end: float | None = None  # будинок зараз у слоті відключення за графіком — до котрої години
 
 
 @dataclass
@@ -276,17 +277,17 @@ def _rec_start(rec: dict, now: float) -> float:
 
 
 async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tuple[list[Push], list[Poll]]:
-    """Що робити зі зміною датчика (без Telegram): кому пуш від близнюка, кого опитати. Правила — спека п. 4, 6."""
-    from config import (TWIN_EARLY_ON_MIN, TWIN_MATCH_WINDOW_SEC, TWIN_POLL_MAX_HOUSES, TWIN_POLL_PER_HOUSE,
-                        TWIN_POLLS_PER_DAY)
+    """Що робити зі зміною датчика (без Telegram): кому пуш від близнюка, кого опитати. Правила — спека п. 4, 6
+    і правка 2026-12-09: підтверджений близнюк пушить і під час відключення за графіком (справжній час, а не графік),
+    а опитувань під час графіка немає — збіг нічого не скаже."""
+    from config import TWIN_MATCH_WINDOW_SEC, TWIN_POLL_MAX_HOUSES, TWIN_POLL_PER_HOUSE, TWIN_POLLS_PER_DAY
 
     ch, status = ev["channel"], ev["status"]
     sensor = sensors().get(ch)
     if not sensor:
         return [], []
     h = _hour(now)
-    if status == "off" and _off_slot(sch, sensor.get("provider"), sensor.get("grp"), h):
-        return [], []  # група датчика вимкнена за графіком — це й так відомо
+    sensor_sched = bool(_off_slot(sch, sensor.get("provider"), sensor.get("grp"), h))
     alive = ch in await alive_sensors(now)
     pushes: list[Push] = []
     by_house: dict[tuple[str, str], list[dict]] = {}
@@ -303,15 +304,15 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
         rec = json.loads(await db.kv_get(f"house:{u['id']}") or "null")
         if status == "on":
             ours = bool(rec) and str(rec.get("src", "")).startswith("twin") and rec.get("channel") == ch
-            if mine and (ours or (not rec and slot and (slot.end - h) * 60 >= TWIN_EARLY_ON_MIN)):
+            if mine and (ours or (not rec and slot)):
                 pushes.append(Push(u["id"], street, num, ch, "on"))
             continue
-        if slot:
-            continue  # будинок зараз без світла за графіком — збіг нічого не скаже
         if mine:
             if not rec:
-                pushes.append(Push(u["id"], street, num, ch, "off"))
+                pushes.append(Push(u["id"], street, num, ch, "off", slot.end if slot else None))
             continue
+        if slot or sensor_sched:
+            continue  # хтось із пари зараз без світла за графіком — збіг нічого не скаже
         if rec and _rec_start(rec, now) < ev["ts"] - TWIN_MATCH_WINDOW_SEC:
             continue  # у будинку вже давно нема світла — «теж нема» нічого не скаже про цей датчик
         mute = set(filter(None, (u.get("mute") or "").split(",")))
@@ -345,9 +346,17 @@ def sensor_name(info: dict) -> str:
     return f"{_TYPE_PREFIX.sub('', info.get('street') or '')} {info.get('house') or ''}".strip()
 
 
-def push_text(status: str, street: str, num: str, name: str, agree: int) -> str:
+def _hm(h: float) -> str:
+    m = round(h * 60)
+    return f"{m // 60 % 24:02d}:{m % 60:02d}"
+
+
+def push_text(status: str, street: str, num: str, name: str, agree: int, sched_end: float | None = None) -> str:
     if status == "off":
         seen = f", збігся {agree} раз" if agree else ""
+        if sched_end is not None:
+            return (f"🏠 <b>Схоже, у твоєму будинку зникло світло</b>\n{street}, {num}\n"
+                    f"🗓 За графіком — до {_hm(sched_end)}\n<i>Датчик-близнюк {name}{seen}.</i>")
         return (f"🏠 <b>Схоже, у твоєму будинку зникло світло</b>\n{street}, {num}\n"
                 f"<i>Датчик-близнюк {name}{seen}. Сайт ДТЕК покаже це пізніше.</i>")
     return f"💡 <b>Схоже, у твоєму будинку з'явилося світло</b>\n<i>За датчиком-близнюком {name}.</i>"

@@ -158,6 +158,5 @@ TWIN_SETTLE_SEC = _i("TWIN_SETTLE_SEC", 60)  # стан датчика має п
 TWIN_VOTE_WINDOW_SEC = _i("TWIN_VOTE_WINDOW_SEC", 1800)  # відповідь на опитування приймаємо стільки після події
 TWIN_MATCH_WINDOW_SEC = _i("TWIN_MATCH_WINDOW_SEC", 5400)  # початок за ДТЕК і за датчиком ±90 хв — те саме відключення
 TWIN_WAIT_SENSOR_MAX_SEC = _i("TWIN_WAIT_SENSOR_MAX_SEC", 10800)  # ДТЕК каже «дали», датчик ні — чекаємо не довше
-TWIN_EARLY_ON_MIN = _i("TWIN_EARLY_ON_MIN", 20)  # «дали» під час планового — пуш, лише якщо до кінця слоту ≥ стільки хв
 TWIN_HISTORY_DAYS = _i("TWIN_HISTORY_DAYS", 90)
 TWIN_PICK_MAX = _i("TWIN_PICK_MAX", 8)  # датчиків у ручному виборі

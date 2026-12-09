@@ -309,17 +309,27 @@ class PlanEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(p.uid, p.status) for p in pushes], [(1, "off")])
         self.assertEqual([(p.uid, p.street, p.num) for p in polls], [(2, "вул. Калинова", "2")])
 
-    async def test_off_during_sensor_group_schedule_nothing(self):
+    async def test_off_during_sensor_group_schedule_pushes_twin_no_polls(self):
         await self.user(1, house="1")
         await self.confirm("вул. Калинова", "1")
         await self.user(2, house="2", grp="5.1")
-        self.assertEqual(await self.plan(self.ev(), at(12), sch(g3_1=[(10, 14)])), ([], []))
+        pushes, polls = await self.plan(self.ev(), at(12), sch(g3_1=[(10, 14)]))
+        self.assertEqual([(p.uid, p.status) for p in pushes], [(1, "off")])
+        self.assertEqual(polls, [])
 
-    async def test_house_group_on_schedule_skipped(self):
+    async def test_house_group_on_schedule_pushes_twin_no_polls(self):
         await self.user(1, house="1", grp="3.2")
         await self.confirm("вул. Калинова", "1")
         await self.user(2, house="2", grp="3.2")
-        self.assertEqual(await self.plan(self.ev(), at(12), sch(g3_2=[(11, 15)])), ([], []))
+        pushes, polls = await self.plan(self.ev(), at(12), sch(g3_2=[(11, 15.5)]))
+        self.assertEqual([(p.uid, p.status, p.sched_end) for p in pushes], [(1, "off", 15.5)])
+        self.assertEqual(polls, [])
+
+    def test_push_text_mentions_schedule_end(self):
+        import twins
+
+        self.assertIn("За графіком — до 15:30", twins.push_text("off", "вул. Калинова", "1", "Калинова 47", 0, 15.5))
+        self.assertNotIn("графіком", twins.push_text("off", "вул. Калинова", "1", "Калинова 47", 0))
 
     async def test_on_push_only_if_house_dark(self):
         await self.user(1, house="1")
@@ -331,14 +341,14 @@ class PlanEventTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(p.uid, p.status) for p in pushes], [(1, "on")])
         self.assertEqual(polls, [])
 
-    async def test_on_during_schedule_needs_20_min_early(self):
+    async def test_on_during_schedule_pushes_even_near_slot_end(self):
         await self.user(1, house="1", grp="3.2")
         await self.confirm("vul", "x")  # шум: інший будинок
         await self.confirm("вул. Калинова", "1")
         early, _ = await self.plan(self.ev("on", at(12)), at(12, 1), sch(g3_2=[(10, 14)]))
-        late, _ = await self.plan(self.ev("on", at(13, 50)), at(13, 51), sch(g3_2=[(10, 14)]))
+        late, _ = await self.plan(self.ev("on", at(13, 54)), at(13, 55), sch(g3_2=[(10, 14)]))
         self.assertEqual([p.uid for p in early], [1])
-        self.assertEqual(late, [])
+        self.assertEqual([p.uid for p in late], [1])
 
     async def test_poll_limits_per_day_and_house_and_event(self):
         ev = self.ev()
