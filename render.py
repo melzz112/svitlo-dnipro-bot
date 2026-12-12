@@ -60,11 +60,12 @@ def caption_fits(html: str) -> bool:
 # ---------- картинка графіка (замість квадратиків у тексті) ----------
 # Зверху — що зараз (для сьогодні), далі дві смуги по 12 год, минуле бліде, позначка «зараз» з часом,
 # унизу весь день списком. Кирилиця — з TTF (у контейнері DejaVu Sans); без нього малюємо лише смуги з цифрами.
-IMG_W, PAD, BAR_H = 1200, 48, 92
-COLORS = {"off": (229, 72, 77), "maybe": (245, 190, 60), "on": (52, 178, 98)}
-PILL = {"off": (253, 232, 233), "maybe": (254, 243, 214), "on": (226, 246, 233), "day": (240, 243, 247)}
-BG, TEXT, LABEL, NOW, DONE = (255, 255, 255), (24, 28, 34), (110, 118, 130), (24, 28, 34), (170, 176, 186)
-PAST_VEIL = (255, 255, 255, 150)
+IMG_W, PAD, BAR_H = 1200, 56, 80
+# цвета по смыслу: без света — тёмный, свет — жёлтый как лампа, «можливо» — жёлтый в тёмную косую штриховку
+NIGHT, LAMP = (31, 38, 52), (255, 196, 46)
+COLORS = {"off": NIGHT, "maybe": LAMP, "on": LAMP}
+BG, TEXT, LABEL, DONE = (255, 255, 255), (31, 38, 52), (112, 119, 132), (178, 183, 192)
+STATE = {"off": "без світла", "maybe": "можливо", "on": "світло"}
 FONTS = {  # звичайний, жирний: спершу контейнер (Debian), далі Windows — для локального запуску
     False: ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/segoeui.ttf",
             "C:/Windows/Fonts/arial.ttf"),
@@ -110,21 +111,21 @@ def _dur(h: float) -> str:
     return f"{m // 60} год {m % 60} хв" if m >= 60 else f"{m} хв"
 
 
-def _header(segs, now: float | None, title: str) -> tuple[str, str, str]:
-    """-> (вид для кольору, великий рядок, дрібний праворуч)."""
+def _header(segs, now: float | None, title: str) -> tuple[str, str]:
+    """-> (великий рядок, дрібний під ним)."""
     if now is None:
         off = sum(b - a for a, b, k in segs if k == "off")
-        return "day", title, f"без світла {off:g} год" if off else "відключень немає"
+        return title, f"без світла {off:g} год, зі світлом {24 - off:g} год" if off else "відключень не заплановано"
     cur = next((x for x in segs if x[0] <= now < x[1]), segs[-1])
     nxt = next((x for x in segs if x[0] >= cur[1] and x[2] != cur[2]), None)
+    left = f"ще {_dur(cur[1] - now)}"
     if cur[2] == "off":
-        return "off", "Світла немає", f"дадуть о {hm(cur[1])} · через {_dur(cur[1] - now)}"
+        return f"Світла немає до {hm(cur[1])}", left
     if cur[2] == "maybe":
-        return "maybe", "Можливе відключення", f"до {hm(cur[1])} · ще {_dur(cur[1] - now)}"
+        return f"Можливе відключення до {hm(cur[1])}", left
     if nxt is None:
-        return "on", "Світло є", "сьогодні більше відключень немає"
-    verb = "вимкнуть" if nxt[2] == "off" else "можливе відключення"
-    return "on", "Світло є", f"{verb} о {hm(nxt[0])} · через {_dur(nxt[0] - now)}"
+        return "Світло є", "до кінця дня відключень немає"
+    return f"Світло є до {hm(nxt[0])}", left + (", далі можливе відключення" if nxt[2] == "maybe" else "")
 
 
 def _day_label(title: str, grp: str) -> str:
@@ -135,10 +136,25 @@ def _day_label(title: str, grp: str) -> str:
     return (f"{title}, {date}" if title == "Сьогодні" else date) + (f" · група {grp}" if grp else "")
 
 
+def _hatch(img, box, color=NIGHT, step=14, width=3):
+    """Косі смуги поверх жовтого — «можливо»; малюємо на окремому шматку, щоб не вилазили за межі."""
+    from PIL import Image, ImageDraw
+
+    x0, y0, x1, y1 = (round(v) for v in box)
+    w, h = x1 - x0, y1 - y0
+    if w <= 0 or h <= 0:
+        return
+    tile = img.crop((x0, y0, x1, y1))
+    td = ImageDraw.Draw(tile)
+    for x in range(-h, w, step):
+        td.line((x, h, x + h, 0), fill=color, width=width)
+    img.paste(tile, (x0, y0))
+
+
 def day_image(slots: list[Slot] | None, now: float | None = None, title: str = "Сьогодні",
               grp: str = "") -> bytes | None:
     """PNG графіка на добу, точність — до хвилини; now — позначка «зараз» і рядок «що зараз» (для сьогодні).
-    None — графіка немає або Pillow недоступний (тоді шлемо текст із квадратиками)."""
+    Минуле стискається в тонку лінію внизу смуги. None — графіка немає або Pillow недоступний."""
     if not slots:
         return None
     try:
@@ -147,94 +163,85 @@ def day_image(slots: list[Slot] | None, now: float | None = None, title: str = "
         return None
     try:
         segs = day_segments(slots)
-        big, mid, sm, xs, smb = _font(50, True), _font(30, True), _font(28), _font(24), _font(28, True)
-        cyr = all((big, mid, sm, xs, smb))  # немає TTF — лише смуги з цифрами годин
+        big, sm, xs, smb = _font(54, True), _font(30), _font(23), _font(26, True)
+        body = _font(26)
+        cyr = all((big, sm, xs, smb, body))  # немає TTF — лише смуги з цифрами годин
         if not cyr:
-            xs = smb = ImageFont.load_default(size=26)
+            xs = smb = ImageFont.load_default(size=24)
         P, x0, x1 = PAD, PAD, IMG_W - PAD
         hw = (x1 - x0) / 12
-        top0 = P + 230 if cyr else P + 36
-        tops = (top0, top0 + 180)
-        rows = (len(segs) + 3) // 4
-        H = (tops[1] + BAR_H + 70 + 52 + rows * 62 + 60) if cyr else tops[1] + BAR_H + 70
+        tops = (P + 250, P + 420) if cyr else (P + 36, P + 206)
+        half = (len(segs) + 1) // 2
+        list_top = tops[1] + BAR_H + 78
+        H = (list_top + half * 52 + 70) if cyr else tops[1] + BAR_H + 64
         img = Image.new("RGB", (IMG_W, H), BG)
-        d = ImageDraw.Draw(img, "RGBA")
+        d = ImageDraw.Draw(img)
 
-        if cyr:  # що зараз
-            kind, head, sub = _header(segs, now, title)
-            d.rounded_rectangle((P, P, x1, P + 150), radius=28, fill=PILL[kind])
-            if kind != "day":
-                d.ellipse((P + 36, P + 47, P + 92, P + 103), fill=COLORS[kind])
-            tx = P + 120 if kind != "day" else P + 40
-            d.text((tx, P + 40), head, font=big, fill=TEXT)
-            hx = tx + d.textlength(head, font=big) + 24
-            if hx + d.textlength(sub, font=sm) > x1 - 24:  # не влізло праворуч — другим рядком
-                d.text((tx, P + 106), sub, font=sm, fill=LABEL)
-            else:
-                d.text((hx, P + 62), sub, font=sm, fill=LABEL)
-                d.text((tx, P + 106), _day_label(title, grp), font=xs, fill=LABEL)
+        if cyr:
+            head, sub = _header(segs, now, title)
+            d.text((P, P + 22), _day_label(title, grp).replace(" · ", ", "), font=xs, fill=LABEL, anchor="ls")
+            d.text((P, P + 100), head, font=big, fill=TEXT, anchor="ls")
+            d.text((P, P + 148), sub, font=sm, fill=LABEL, anchor="ls")
 
         for r, a in enumerate((0, 12)):
-            top = tops[r]
-            # смужка окремо: «світло є» підкладкою, поверх «можливо» і «немає» з точністю до хвилини
-            bar = Image.new("RGBA", (x1 - x0, BAR_H), COLORS["on"])
-            bd = ImageDraw.Draw(bar)
+            top, bot = tops[r], tops[r] + BAR_H
+            cut = None if now is None else min(max(now - a, 0), 12)  # скільки годин рядка вже минуло
             for s, e, k in segs:
-                if k != "on" and e > a and s < a + 12:
-                    sa, sb = max(s, a) - a, min(e, a + 12) - a
-                    bd.rectangle((round(sa * hw), 0, round(sb * hw) - 1, BAR_H), fill=COLORS[k])
-            for h in range(1, 12):
-                bd.line((round(h * hw), 0, round(h * hw), BAR_H), fill=(255, 255, 255), width=2)
-            if now is not None and now > a:  # минуле — бліде
-                veil = Image.new("RGBA", bar.size, (0, 0, 0, 0))
-                ImageDraw.Draw(veil).rectangle((0, 0, round(min(now - a, 12) * hw), BAR_H), fill=PAST_VEIL)
-                bar = Image.alpha_composite(bar, veil)
-            mask = Image.new("L", bar.size, 0)
-            ImageDraw.Draw(mask).rounded_rectangle((0, 0, bar.width - 1, BAR_H - 1), radius=18, fill=255)
-            img.paste(bar, (x0, top), mask)
+                if e <= a or s >= a + 12:
+                    continue
+                sa, sb = max(s, a) - a, min(e, a + 12) - a
+                col = COLORS[k]
+                if cut and sa < cut:  # минуле — тонка бліда лінія внизу
+                    pb = min(sb, cut)
+                    d.rectangle((x0 + sa * hw, bot - 16, x0 + pb * hw, bot), fill=_mix(col, BG, 0.5))
+                    sa = pb
+                if sb > sa:
+                    box = (x0 + sa * hw, top, x0 + sb * hw, bot)
+                    d.rectangle(box, fill=col)
+                    if k == "maybe":
+                        _hatch(img, box)
             for h in range(13):
-                d.text((x0 + h * hw, top - 12), f"{a + h:02d}", font=xs, fill=LABEL, anchor="ms")
+                x = x0 + h * hw
+                d.line((x, bot + 2, x, bot + 9), fill=DONE, width=2)
+                if now is None or abs(a + h - now) > 0.55:
+                    d.text((x, top - 12), f"{a + h:02d}", font=xs, fill=LABEL, anchor="ms")
             for s, _, _ in segs:  # перехід не на рівну годину — підписати під смугою
-                if a < s < a + 12 and s % 1 and (now is None or abs(s - now) > 0.8):
-                    x = x0 + (s - a) * hw
-                    d.line((x, top + BAR_H, x, top + BAR_H + 10), fill=LABEL, width=2)
-                    d.text((x, top + BAR_H + 14), hm(s), font=xs, fill=LABEL, anchor="mt")
-            if now is not None and a <= now < a + 12:  # позначка «зараз» з часом
+                if a < s < a + 12 and s % 1 and (now is None or abs(s - now) > 0.45):
+                    d.text((x0 + (s - a) * hw, bot + 14), hm(s), font=xs, fill=TEXT, anchor="mt")
+            if now is not None and a <= now < a + 12:  # «зараз»: лінія і час над смугою
                 x = x0 + (now - a) * hw
-                d.line((x, top - 4, x, top + BAR_H + 4), fill=NOW, width=5)
-                lbl = hm(now)
-                tw = d.textlength(lbl, font=smb)
-                bx = min(max(x - tw / 2 - 14, x0), x1 - tw - 28)
-                by = top + BAR_H + 14
-                d.rounded_rectangle((bx, by, bx + tw + 28, by + 44), radius=12, fill=NOW)
-                d.polygon(((x - 9, by + 1), (x + 9, by + 1), (x, by - 9)), fill=NOW)
-                d.text((bx + 14, by + 22), lbl, font=smb, fill=(255, 255, 255), anchor="lm")
+                d.line((x, top - 6, x, bot + 10), fill=TEXT, width=4)
+                d.text((x, top - 12), hm(now), font=smb, fill=TEXT, anchor="ms")
 
-        if cyr:  # уся доба списком: минуле закреслене, поточне в рамці
-            y = tops[1] + BAR_H + 70
-            d.text((P, y), "Протягом дня", font=mid, fill=TEXT)
-            y += 52
-            cw = (x1 - x0) / 4
+        if cyr:  # уся доба таблицею у дві колонки: мітка, час, стан, тривалість
+            cw = (x1 - x0 + 48) / 2
             for i, (s, e, k) in enumerate(segs):
-                cx, cy = P + (i % 4) * cw, y + (i // 4) * 62
+                cx, cy = x0 + (i // half) * cw, list_top + (i % half) * 52
                 past = now is not None and e <= now
                 cur = now is not None and s <= now < e
-                label = f"{hm(s)}–{hm(e)}"
-                if cur:
-                    d.rounded_rectangle((cx - 8, cy - 8, cx + cw - 16, cy + 46), radius=12, outline=COLORS[k], width=3)
-                d.ellipse((cx + 4, cy + 10, cx + 22, cy + 28), fill=DONE if past else COLORS[k])
-                d.text((cx + 34, cy + 19), label, font=smb if cur else sm, fill=DONE if past else TEXT, anchor="lm")
-                if past:
-                    d.line((cx + 34, cy + 20, cx + 34 + d.textlength(label, font=sm), cy + 20), fill=DONE, width=2)
+                ink = DONE if past else TEXT
+                sw = (cx, cy - 10, cx + 30, cy + 10)
+                d.rectangle(sw, fill=_mix(COLORS[k], BG, 0.5) if past else COLORS[k])
+                if k == "maybe":
+                    _hatch(img, sw, _mix(NIGHT, BG, 0.5) if past else NIGHT, step=9, width=2)
+                d.text((cx + 44, cy), f"{hm(s)}–{hm(e)}", font=smb if cur else body, fill=ink, anchor="lm")
+                d.text((cx + 244, cy), "зараз" if cur else STATE[k], font=smb if cur else body,
+                       fill=ink if cur or past else LABEL, anchor="lm")
+                d.text((cx + cw - 72, cy), f"{e - s:g} год", font=body, fill=ink if past else LABEL, anchor="rm")
             off = sum(b - a for a, b, k in segs if k == "off")
-            d.text((P, H - P + 10), f"Без світла {off:g} год · зі світлом {24 - off:g} год", font=xs,
-                   fill=LABEL, anchor="ls")
+            if now is not None:  # для завтра це вже сказано в заголовку
+                d.text((P, H - 34), f"Без світла {off:g} год, зі світлом {24 - off:g} год", font=xs,
+                       fill=LABEL, anchor="ls")
         buf = io.BytesIO()
         img.save(buf, "PNG", optimize=True)
         return buf.getvalue()
     except Exception:
         logging.getLogger(__name__).exception("day_image failed")
         return None
+
+
+def _mix(c, bg, k):
+    return tuple(round(a + (b - a) * k) for a, b in zip(c, bg))
 
 
 def now_status(slots: list[Slot] | None) -> str:
