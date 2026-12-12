@@ -181,6 +181,19 @@ class ScheduleImageTests(unittest.TestCase):
         self.assertTrue(caption_fits("<b>" + "а" * 1024 + "</b>"))  # теги не рахуються
         self.assertFalse(caption_fits("а" * 1025))
 
+    def test_day_segments_and_header(self):
+        from providers import Slot
+        from render import _header, day_segments
+
+        slots = [Slot(0, 4.5), Slot(7, 13.5), Slot(13.5, 14, "maybe")]
+        segs = day_segments(slots)
+        self.assertEqual(segs, [(0, 4.5, "off"), (4.5, 7, "on"), (7, 13.5, "off"), (13.5, 14, "maybe"),
+                                (14, 24, "on")])
+        self.assertEqual(_header(segs, 5.0, "Сьогодні"), ("on", "Світло є", "вимкнуть о 07:00 · через 2 год 0 хв"))
+        self.assertEqual(_header(segs, 13.0, "Сьогодні")[:2], ("off", "Світла немає"))
+        self.assertEqual(_header(segs, 20.0, "Сьогодні")[2], "сьогодні більше відключень немає")
+        self.assertEqual(_header(segs, None, "Завтра"), ("day", "Завтра", "без світла 11 год"))
+
 
 class TwinsStatsTests(DbCase):
     async def test_stats_has_twins_block(self):

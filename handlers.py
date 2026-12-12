@@ -260,7 +260,7 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
     em = await emergency_today(u["grp"], _prov(u)) if day == "today" else None
     schedule = (await get_schedule_days(_prov(u)))[day]
     slots = schedule.groups.get(u["grp"])
-    png = day_image(slots, now_h() if day == "today" else None)
+    png = day_image(slots, now_h() if day == "today" else None, title, u["grp"])
     text = f"🏢 {_pname(u)}\n" + day_text(u["grp"], slots, title)
     for g in db.user_groups(u)[1:]:  # інші черги будинку — текстом під картинкою першої
         text += "\n\n" + day_text(g, schedule.groups.get(g), title, grid=True)

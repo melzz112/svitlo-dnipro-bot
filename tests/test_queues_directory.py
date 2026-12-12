@@ -275,6 +275,7 @@ class IncidentTests(DbCase):
     async def test_one_summary_per_group_incident_across_streets(self):
         end = f"18:00 {TOMORROW}"
         acc = "Аварійне відключення"
+        await db.set_user(6, grp="14.1", provider="dtek", street="вул. Тополина", house="1")  # своя адреса деінде
         b = dtek_site.parse_houses("вул. Березинська", {"data": {"43": dtek_house("14.1", acc, f"13:00 {TOMORROW}", end)}})
         k = dtek_site.parse_houses("вул. Космічна", {"data": {"7": dtek_house("14.1", acc, f"13:30 {TOMORROW}", end),
                                                                   "9": dtek_house("15.1", acc, f"13:30 {TOMORROW}", end)}})
@@ -285,7 +286,8 @@ class IncidentTests(DbCase):
         self.assertEqual(await dtek_site.record_incidents(k), 0)  # сусідня вулиця з тим самим — не новий
         await notifier.send_incidents(self.bot)
         sent = self.sent()
-        self.assertEqual(sorted(uid for uid, _ in sent), [1, 2, 3])  # ЦЕК 14.1 — ні; житель (5) — уже особисто
+        # ЦЕК 14.1 — ні; житель (5) — уже особисто; з адресою на іншій вулиці (6) — не його аварія
+        self.assertEqual(sorted(uid for uid, _ in sent), [1, 2, 3])
         text = dict(sent)[1]
         self.assertIn("група 14.1", text)
         self.assertIn("аварійні ремонтні роботи", text)
@@ -306,7 +308,8 @@ class IncidentTests(DbCase):
             "14.1", EMERGENCY, end.strftime("%H:%M %d.%m.%Y"), end.strftime("%H:%M %d.%m.%Y"))}})
         self.assertEqual(await dtek_site.record_incidents(houses), 0)  # той самий (група, причина, кінець)
         await notifier.send_incidents(self.bot)
-        self.assertEqual(sorted(uid for uid, _ in self.sent()), [1, 2, 5])
+        # сайт уточнив вулицю (Космічна) — жителю з адресою на Березинській (5) не шлемо: свій будинок — окремо
+        self.assertEqual(sorted(uid for uid, _ in self.sent()), [1, 2])
 
     async def test_shifted_end_merged_then_extended(self):
         def at(hh):

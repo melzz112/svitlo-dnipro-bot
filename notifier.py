@@ -622,7 +622,8 @@ async def send_incidents(bot: Bot):
     """Нові аварії по чергах -> одне зведене сповіщення всім підписникам черги на (черга, причина, кінець).
     Сусідні вулиці / канал з тим самим — уже той самий інцидент (унікальний ключ у group_incidents);
     кінець, зсунутий менше ніж на годину від уже розісланого, — теж не дублюємо. Жителям будинку, про який
-    уже прийшов особистий пуш, зведене не шлемо."""
+    уже прийшов особистий пуш, зведене не шлемо; з вказаною адресою — аварії з сайту (на конкретній вулиці) теж
+    ні: свій будинок перевіряємо окремо. Аварії з каналів (без вулиці) — всім у черзі."""
     for inc in await db.pending_incidents():
         await db.mark_incident_notified(inc["id"])
         prev = await db.notified_incidents(inc["operator"], inc["group_name"], inc["reason"], inc["id"])
@@ -642,6 +643,8 @@ async def send_incidents(bot: Bot):
         for u in await db.users_in_group(inc["operator"], inc["group_name"]):
             if await db.kv_get(f"house:{u['id']}"):  # про свій будинок людина вже отримала особистий пуш
                 continue
+            if inc.get("street_name") and u.get("street") and u.get("house"):
+                continue  # аварія на чужій адресі: свій будинок сайт ДТЕК перевіряє окремо й пушить особисто
             # той самий випадок (продовжили / скоротили) — правимо вже надіслане, без нового звуку
             key = f"incmsg:{u['id']}:{inc['operator']}:{inc['group_name']}:{inc['reason']}"
             if not head:
