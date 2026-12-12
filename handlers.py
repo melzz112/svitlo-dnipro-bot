@@ -642,7 +642,7 @@ OTHER_TOWN_TEXT = (
 @router.message(Addr.waiting, F.text)
 async def addr_text(m: Message, state: FSMContext):
     if town := other_town(m.text):
-        await db.log_addr_fail(m.text, "", "town", town)
+        await db.log_addr_fail(m.text, "", "town", town, uid=m.from_user.id)
         await state.clear()
         await m.answer(OTHER_TOWN_TEXT.format(town=escape(town)), reply_markup=ReplyKeyboardRemove())
         u = await db.get_user(m.from_user.id)
@@ -721,7 +721,7 @@ async def _street_only(m: Message, state: FSMContext, street_q: str):
         await m.answer("Яку вулицю маєш на увазі?", reply_markup=kb.street_pick_kb(opts))
         return
     if not opts and await db.street_names():
-        await db.log_addr_fail(street_q, "", "street")
+        await db.log_addr_fail(street_q, "", "street", uid=m.from_user.id)
         await m.answer(f"Не знайшов вулицю «{escape(street_q)}» у переліку ДТЕК. Перевір назву й напиши ще раз "
                        "(напр. <i>просп. Яворницького</i>).")
         return
@@ -785,7 +785,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
             return
         res = dtek_site.Lookup()  # вулиці немає в переліку ДТЕК — нижче попросимо перевірити назву
     if not res.street:
-        await db.log_addr_fail(street_q, house, "street")
+        await db.log_addr_fail(street_q, house, "street", uid=uid)
     if not res.street and (opts := street_options(street_q, await db.street_names())):
         await state.update_data(opts=opts, house=house)  # «Шевченка» -> вул. / пров.; одруківка -> схожі
         await state.set_state(Addr.pick)
@@ -808,7 +808,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     await state.clear()
     await db.set_user(uid, addr_q="")  # адресу знайшли — більше не чекаємо сайт
     if not res.house:
-        await db.log_addr_fail(street_q, house, "house", res.street)
+        await db.log_addr_fail(street_q, house, "house", res.street, uid=uid)
         if nums := await street_houses(res.street, near=house):  # номер не збігся — даємо обрати зі списку
             await _offer_houses(m, state, res.street, nums,
                                 head=f"Будинку <b>{escape(norm_house(house))}</b> не знайшов у даних ДТЕК. "
@@ -821,6 +821,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
         cek_grp = dtek_site.cek_group(h)
         if cek_grp:
             await db.set_user(uid, provider="cek", grp=cek_grp, grp_extra="", street="", house="")
+            await db.log_addr_ok(res.street, h.num, f"ЦЕК {cek_grp}")
             await m.answer(
                 f"🏠 {escape(res.street)}, {escape(h.num)}\nЗа даними сайту ДТЕК твій будинок обслуговує <b>ЦЕК</b> · "
                 f"група <b>{cek_grp}</b>. Поставив ЦЕК {cek_grp}.\n\nℹ️ Сповіщень саме по будинку для ЦЕК поки немає — "
@@ -836,6 +837,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     # будинок без черги — групу прибираємо: стежимо саме за будинком (за ним опитуємо його вулицю);
     # кілька черг (якому під'їзду яка — ДТЕК не каже) — стежимо за всіма
     await db.set_user(uid, street=res.street, house=h.num, provider="dtek", **dtek_site.group_fields(h.groups))
+    await db.log_addr_ok(res.street, h.num, ", ".join(h.groups) or "без черги")
     await db.kv_set(f"grp_pin:{uid}", "")
     grp_line = dtek_site.group_line(h.groups) or GRP_NONE_LINE
     if local:  # з довідника — черга відома, а чи є зараз світло, покаже найближча перевірка сайту

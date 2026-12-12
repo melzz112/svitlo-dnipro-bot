@@ -476,12 +476,26 @@ async def load_known_groups() -> list[str]:
 ADDR_FAIL_KEEP = 100
 
 
-async def log_addr_fail(street: str, house: str, why: str, picked: str = ""):
-    """Адреса, яку бот не знайшов (без імені людини) — щоб бачити в /db, чого бракує в пошуку."""
+async def log_addr_fail(street: str, house: str, why: str, picked: str = "", uid: int = 0):
+    """Адреса, яку бот не знайшов — щоб бачити в /db, чого бракує в пошуку. uid не показуємо, лише щоб
+    знати, чи людина потім таки додала адресу (чи обрала чергу вручну)."""
     items = json.loads(await kv_get("addr_fail") or "[]")
-    items.append({"ts": int(time.time()), "q": street[:60], "house": house[:12], "why": why, "picked": picked[:60]})
+    items.append({"ts": int(time.time()), "q": street[:60], "house": house[:12], "why": why, "picked": picked[:60],
+                  "u": uid})
     await kv_set("addr_fail", json.dumps(items[-ADDR_FAIL_KEEP:], ensure_ascii=False))
     await bump(f"addr_{why}")
+
+
+async def log_addr_ok(street: str, house: str, how: str = ""):
+    """Адресу знайдено й збережено (ДТЕК чи ЦЕК) — у стрічку /db і лічильник."""
+    items = json.loads(await kv_get("addr_ok") or "[]")
+    items.append({"ts": int(time.time()), "street": street[:60], "house": house[:12], "how": how[:30]})
+    await kv_set("addr_ok", json.dumps(items[-ADDR_FAIL_KEEP:], ensure_ascii=False))
+    await bump("addr_ok")
+
+
+async def addr_oks(limit: int = 10) -> list[dict]:
+    return json.loads(await kv_get("addr_ok") or "[]")[-limit:]
 
 
 async def addr_fails(limit: int = 10) -> list[dict]:

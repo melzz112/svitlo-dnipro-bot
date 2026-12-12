@@ -469,6 +469,7 @@ async def _finish_address(u: dict, street: str, h) -> str:
                 + (f" · група <b>{grp}</b>. Поставив ЦЕК {grp}." if grp else ". Обери групу ЦЕК вручну (є в рахунку)."))
     fields = dtek_site.group_fields(h.groups) if h.groups else {}
     await db.set_user(u["id"], addr_q="", provider="dtek", street=street, house=h.num, **fields)
+    await db.log_addr_ok(street, h.num, ", ".join(h.groups or []) or "без черги")
     await db.kv_set(f"grp_pin:{u['id']}", "")
     grp_line = (dtek_site.group_line(h.groups)
                 or "🏢 ДТЕК · у цього будинку на сайті ДТЕК черги немає — стежу за самим будинком")

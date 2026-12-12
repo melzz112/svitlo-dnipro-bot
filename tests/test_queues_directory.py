@@ -1014,6 +1014,17 @@ class AddressSearchTests(DbCase):
         fails = await db.addr_fails()
         self.assertEqual((fails[-1]["q"], fails[-1]["house"], fails[-1]["why"]), ("Космическая", "99", "house"))
         self.assertIn("«Космическая 99» — будинку немає на вул. Космічна", await dr.report())
+        self.assertIn("→ ❌ так і не додав", await dr.report())
+        self.assertIn("сьогодні ✅ 0 · ❌ 1", await dr.report())
+        # людина виправила номер — адресу знайдено
+        await state.set_state(handlers.Addr.waiting)
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            await handlers.addr_text(_Msg("Космическая 9"), state)
+        rep = await dr.report()
+        self.assertIn("→ потім додав ✅", rep)
+        self.assertIn("✅", rep.split("Останні")[1].splitlines()[1])  # свіжий успіх — першим
+        self.assertIn("вул. Космічна, 9", rep)
+        self.assertIn("сьогодні ✅ 1 · ❌ 1", rep)
 
 
 class Group181ScenarioTests(DbCase):

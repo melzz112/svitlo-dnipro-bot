@@ -8,6 +8,7 @@
 import json
 import logging
 import time
+from html import escape
 
 import db
 import dtek_http
@@ -185,6 +186,40 @@ def _hm(sec: float) -> str:
     return f"{sec // 3600} год {sec % 3600 // 60} хв" if sec >= 3600 else f"{sec // 60} хв"
 
 
+async def _day_sum(name: str, days: int) -> int:
+    from datetime import datetime, timedelta
+
+    from config import TZ
+
+    now = datetime.now(TZ)
+    return sum([int(await db.kv_get(f"stat:{name}:{now - timedelta(days=i):%Y-%m-%d}") or 0) for i in range(days)])
+
+
+async def addr_line() -> str:
+    """Чи виходить у людей додати адресу: успіхи проти невдалих спроб, за сьогодні і за 7 днів."""
+    fail_keys = ("addr_street", "addr_house", "addr_town")
+    ok1, ok7 = await _day_sum("addr_ok", 1), await _day_sum("addr_ok", 7)
+    bad1 = sum([await _day_sum(k, 1) for k in fail_keys])
+    bad7 = sum([await _day_sum(k, 7) for k in fail_keys])
+    return (f"📍 <b>Додавання адрес</b>: сьогодні ✅ {ok1} · ❌ {bad1} невдалих спроб; "
+            f"за 7 днів ✅ {ok7} · ❌ {bad7}")
+
+
+async def _fail_outcome(uid) -> str:
+    """Що людина зробила після невдалої спроби — за її теперішнім станом."""
+    if not uid:
+        return ""  # старі записи — без uid
+    rows = await db._all("SELECT street, house, grp, provider FROM users WHERE id=?", (uid,))
+    if not rows:
+        return " → ❓"
+    u = rows[0]
+    if u["street"] and u["house"]:
+        return " → потім додав ✅"
+    if u["grp"]:
+        return f" → 🔢 обрав чергу вручну ({'ЦЕК ' if u['provider'] == 'cek' else ''}{u['grp']})"
+    return " → ❌ так і не додав"
+
+
 async def report() -> str:
     """Екран /db: довідник + стан оновлення."""
     d = await db.directory_stats()
@@ -201,13 +236,22 @@ async def report() -> str:
     top = sorted(((g, n) for g, n in counts.items() if g != "—"), key=lambda x: -x[1])
     if top:
         lines.append("Черги: " + ", ".join(f"{g} — {n}" for g, n in top))
-    if fails := await db.addr_fails(8):
-        lines += ["", f"🔎 <b>Не знайдені адреси</b> (останні {len(fails)}):"]
-        for f in reversed(fails):
-            what = ("вулиці немає" if f["why"] == "street" else
-                    f"не Дніпро ({f.get('picked') or '?'})" if f["why"] == "town" else
-                    f"будинку немає на {f.get('picked') or '?'}")
-            lines.append(f"• {datetime.fromtimestamp(f['ts'], TZ):%d.%m %H:%M} «{f['q']} {f['house']}» — {what}")
+    lines += ["", await addr_line()]
+    feed = ([("ok", o) for o in await db.addr_oks(12)] + [("fail", f) for f in await db.addr_fails(12)])
+    feed = sorted(feed, key=lambda x: -x[1]["ts"])[:12]
+    if feed:
+        lines.append(f"Останні {len(feed)}:")
+    for kind, f in feed:
+        when = f"{datetime.fromtimestamp(f['ts'], TZ):%d.%m %H:%M}"
+        if kind == "ok":
+            lines.append(f"✅ {when} {escape(f['street'])}, {escape(f['house'])}"
+                         + (f" — {escape(f['how'])}" if f.get("how") else ""))
+            continue
+        what = ("вулиці немає" if f["why"] == "street" else
+                f"не Дніпро ({f.get('picked') or '?'})" if f["why"] == "town" else
+                f"будинку немає на {f.get('picked') or '?'}")
+        lines.append(f"❌ {when} «{escape(f['q'].strip())} {escape(f['house'])}» — {what}"
+                     + await _fail_outcome(f.get("u")))
     lines += ["", await sweep_line()]
     st = await state()
     lines.append("")
