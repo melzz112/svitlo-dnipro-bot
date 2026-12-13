@@ -160,3 +160,27 @@ class NowScreenMultiTests(unittest.IsolatedAsyncioTestCase):
             await handlers.outages(cb, kb.Nav(to="outages", arg="18.1"))
             await handlers.outages(cb, kb.Nav(to="outages", arg="5.2"))  # чужа група — не показуємо
         self.assertEqual([c.args[0] for c in go.await_args_list], ["18.1", "17.1"])
+
+    async def test_now_from_twin_push_sends_new_message(self):
+        """Пуш «з'явилося світло»: під «У мене ще нема» — «⚡ Зараз»; вона шле новий екран, пуш не чіпає."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import handlers
+        import keyboards as kb
+
+        btns = [(b.text, b.callback_data) for row in kb.twin_push_kb("svitlobot_x:1", "on").inline_keyboard for b in row]
+        self.assertEqual([t for t, _ in btns], ["🕯 У мене ще нема", "⚡ Зараз"])
+        self.assertEqual(btns[1][1], kb.Nav(to="now", arg="new").pack())
+        self.assertNotIn("⚡ Зараз", str(kb.twin_push_kb("svitlobot_x:1", "off").inline_keyboard))
+
+        await db.get_user(1)
+        await db.set_user(1, grp="17.1")
+        msg = SimpleNamespace(edit_text=AsyncMock(), answer=AsyncMock(), photo=None)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), message=msg, answer=AsyncMock())
+        with patch.object(handlers, "verdict", AsyncMock(return_value="<b>Група 17.1</b> · 🟢 Світло є")), \
+                patch.object(handlers, "house_block", AsyncMock(return_value=None)), \
+                patch.object(handlers, "_outages_count", AsyncMock(return_value=0)):
+            await handlers.now(cb, kb.Nav(to="now", arg="new"))
+        msg.edit_text.assert_not_awaited()
+        self.assertIn("Група 17.1", msg.answer.call_args.args[0])

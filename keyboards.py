@@ -120,6 +120,8 @@ def twin_push_kb(event: str, status: str):
         b.button(text="💡 У мене є світло", callback_data=TwinVote(ev=ev, v="has"))
     else:
         b.button(text="🕯 У мене ще нема", callback_data=TwinVote(ev=ev, v="none"))
+        b.button(text="⚡ Зараз", callback_data=Nav(to="now", arg="new"))  # новим повідомленням, пуш лишається
+        b.adjust(1)
     return b.as_markup()
 
 

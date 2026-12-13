@@ -296,7 +296,13 @@ def _ago(ts: int) -> str:
 
 
 @router.callback_query(kb.Nav.filter(F.to == "now"))
-async def now(cb: CallbackQuery):
+async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
+    if callback_data and callback_data.arg == "new":  # з пушу: пуш лишаємо, «Зараз» — окремим повідомленням
+        async def edit(cb, text, markup):
+            await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+            await _ack(cb)
+    else:
+        edit = globals()["edit"]
     u = await db.get_user(cb.from_user.id)
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
