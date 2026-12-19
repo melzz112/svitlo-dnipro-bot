@@ -244,6 +244,102 @@ def _mix(c, bg, k):
     return tuple(round(a + (b - a) * k) for a, b in zip(c, bg))
 
 
+# ---------- світлофор групи (адміни) ----------
+SV_W, SV_PAD = 1200, 56
+SV_GREEN, SV_RED, SV_GRAY = (34, 172, 56), (220, 60, 60), (200, 205, 212)
+
+
+def svitlofor_image(grp: str, site: dict | None, sensors: dict | None, now: datetime) -> bytes | None:
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    try:
+        big, sm, xs, body = _font(54, True), _font(30), _font(23), _font(26)
+        smb = _font(26, True)
+        if not all((big, sm, xs, body, smb)):
+            return None
+        P = SV_PAD
+        total = (site or {}).get("total", 0)
+        off = (site or {}).get("out") or (site or {}).get("off", 0)
+        on = max(total - off, 0) if total else 0
+        s_on = (sensors or {}).get("on", 0)
+        s_off = (sensors or {}).get("off", 0)
+        s_alive = s_on + s_off
+        has_site = bool(total)
+        has_sensors = s_alive > 0
+        if not has_site and not has_sensors:
+            return None
+
+        H = P + 480
+        img = Image.new("RGB", (SV_W, H), BG)
+        d = ImageDraw.Draw(img)
+
+        # title
+        d.text((P, P + 22), f"Група {grp} · {now:%H:%M}", font=xs, fill=LABEL, anchor="ls")
+        d.text((P, P + 100), "Світлофор групи", font=big, fill=TEXT, anchor="ls")
+
+        # stat cards
+        card_top = P + 160
+        card_w = (SV_W - 2 * P - 24) // 3
+        for i, (label, val, col) in enumerate([
+            ("Зі світлом", on if has_site else s_on, SV_GREEN),
+            ("Без світла", off if has_site else s_off, SV_RED),
+            ("Всього", total if has_site else s_alive, TEXT),
+        ]):
+            cx = P + i * (card_w + 12)
+            d.rounded_rectangle((cx, card_top, cx + card_w, card_top + 100), radius=12, fill=(245, 246, 248))
+            d.text((cx + card_w // 2, card_top + 24), label, font=xs, fill=LABEL, anchor="mt")
+            d.text((cx + card_w // 2, card_top + 72), str(val), font=big, fill=col, anchor="mt")
+
+        # bar
+        bar_top = card_top + 124
+        bar_h = 44
+        bx0, bx1 = P, SV_W - P
+        bar_w = bx1 - bx0
+        if has_site and total:
+            on_w = max(round(bar_w * on / total), 4 if on else 0)
+            off_w = max(bar_w - on_w, 4 if off else 0)
+            on_w = bar_w - off_w
+        elif has_sensors and s_alive:
+            on_w = max(round(bar_w * s_on / s_alive), 4 if s_on else 0)
+            off_w = max(bar_w - on_w, 4 if s_off else 0)
+            on_w = bar_w - off_w
+        else:
+            on_w, off_w = bar_w, 0
+
+        if on_w:
+            d.rounded_rectangle((bx0, bar_top, bx0 + on_w - 1, bar_top + bar_h), radius=8, fill=SV_GREEN)
+        if off_w:
+            d.rounded_rectangle((bx1 - off_w + 1, bar_top, bx1, bar_top + bar_h), radius=8, fill=SV_RED)
+
+        # percentage labels
+        pct_y = bar_top + bar_h + 8
+        denom = total if has_site else s_alive
+        if denom:
+            on_pct = round(100 * (on if has_site else s_on) / denom)
+            d.text((bx0, pct_y), f"{on_pct}% зі світлом", font=xs, fill=LABEL, anchor="lt")
+            d.text((bx1, pct_y), f"{100 - on_pct}% без", font=xs, fill=LABEL, anchor="rt")
+
+        # sensor line
+        info_y = pct_y + 48
+        if has_sensors:
+            icon = "●" if s_on > s_off else "○"
+            d.text((P, info_y), f"{icon} Датчики: {s_on} з {s_alive} зі світлом", font=body, fill=TEXT, anchor="lt")
+            info_y += 40
+
+        # source label
+        src = "Дані сайту ДТЕК (обхід міста)" if has_site else "Дані датчиків Світлобота"
+        d.text((P, info_y), src, font=xs, fill=LABEL, anchor="lt")
+
+        buf = io.BytesIO()
+        img.save(buf, "PNG", optimize=True)
+        return buf.getvalue()
+    except Exception:
+        logging.getLogger(__name__).exception("svitlofor_image failed")
+        return None
+
+
 def now_status(slots: list[Slot] | None) -> str:
     if slots is None:
         return "❔ Графік невідомий"

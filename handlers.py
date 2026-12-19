@@ -27,7 +27,7 @@ from address import (norm_house, other_town, parse_text_address, reverse_geocode
 from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
-from render import caption_fits, day_image, day_text, now_h
+from render import caption_fits, day_image, day_text, now_h, svitlofor_image
 from status import _site_group, emergency_today, house_block, verdict
 
 log = logging.getLogger(__name__)
@@ -304,10 +304,11 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     else:
         edit = globals()["edit"]
     u = await db.get_user(cb.from_user.id)
+    is_admin = cb.from_user.id in ADMIN_IDS
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
         text = f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
-        await edit(cb, text, kb.now_kb())
+        await edit(cb, text, kb.now_kb(admin=is_admin))
         return
     if not (u := await _need_group(cb)):
         return
@@ -320,7 +321,7 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
             text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
         else:
             text += await verdict(u["grp"], _prov(u))
-        await edit(cb, text, kb.now_kb(await _outages_count(u)))
+        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin))
         return
     # кілька черг будинку: кожна — однаковим коротким блоком; «у місті екстрені» — один раз унизу
     blocks, city = [], ""
@@ -331,7 +332,7 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     text += (f"{house}\n\n" if house else "") + "\n\n".join(blocks) + "\n\n" + MULTI_WHY
     if city:
         text += f"\n\n{city}"
-    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps]))
+    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin))
 
 
 CITY_EM_LINE = "🚨 У Дніпрі екстрені"
@@ -388,6 +389,31 @@ async def outages(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     b.button(text="⚡ Зараз", callback_data=kb.Nav(to="now"))
     b.adjust(2)
     await edit(cb, outages_text(grp, houses, datetime.now(TZ)), b.as_markup())
+
+
+@router.callback_query(kb.Nav.filter(F.to == "svitlofor"))
+async def svitlofor(cb: CallbackQuery):
+    if cb.from_user.id not in ADMIN_IDS:
+        await _ack(cb)
+        return
+    u = await db.get_user(cb.from_user.id)
+    if not (u := await _need_group(cb)):
+        return
+    grp, prov = u["grp"], _prov(u)
+    now = datetime.now(TZ)
+    site = json.loads(await db.kv_get(f"site_grp:{grp}") or "null")
+    import svitlobot
+    sensors = await svitlobot.group_state(prov, grp)
+    png = svitlofor_image(grp, site, sensors, now)
+    b = kb.InlineKeyboardBuilder()
+    b.button(text="🔄 Оновити", callback_data=kb.Nav(to="svitlofor"))
+    b.button(text="⚡ Зараз", callback_data=kb.Nav(to="now"))
+    b.adjust(2)
+    if png:
+        photo = BufferedInputFile(png, "svitlofor.png")
+        await _replace(cb, cb.message.answer_photo(photo, reply_markup=b.as_markup()))
+    else:
+        await edit(cb, f"🚦 Група <b>{grp}</b>: немає даних для світлофора", b.as_markup())
 
 
 @router.callback_query(kb.Nav.filter(F.to == "chats"))

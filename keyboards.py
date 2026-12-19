@@ -212,7 +212,7 @@ def sched_kb(day: str):
     return b.as_markup()
 
 
-def now_kb(outages: int | list[tuple[str, int]] = 0):
+def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False):
     """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків.
     Список [(група, к-сть)] — будинок з кількома чергами: кнопка на кожну групу, де є адреси без світла."""
     multi = isinstance(outages, list)
@@ -226,8 +226,10 @@ def now_kb(outages: int | list[tuple[str, int]] = 0):
         else:
             text = f"🏠 Без світла: {g} ({n})" if i == 0 else f"🏠 {g} ({n})"
         b.button(text=text, callback_data=Nav(to="outages", arg=g))
+    if admin:
+        b.button(text="🚦 Світлофор групи", callback_data=Nav(to="svitlofor"))
     _back(b)
-    b.adjust(2, *([len(shown)] if shown else []), 1)
+    b.adjust(2, *([len(shown)] if shown else []), *([1] if admin else []), 1)
     return b.as_markup()
 
 
