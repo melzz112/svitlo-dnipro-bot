@@ -15,7 +15,9 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineQuery, InputMediaPhoto, Message,
                            ReplyKeyboardRemove)
 
+import cek_site
 import db
+import diagnose
 import directory_refresh
 import dtek_http
 import dtek_site
@@ -308,7 +310,7 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
         text = f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
-        await edit(cb, text, kb.now_kb(admin=is_admin))
+        await edit(cb, text, kb.now_kb(admin=is_admin, ask_dark="🔴" not in text))
         return
     if not (u := await _need_group(cb)):
         return
@@ -321,7 +323,7 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
             text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
         else:
             text += await verdict(u["grp"], _prov(u))
-        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin))
+        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin, ask_dark="🔴" not in text))
         return
     # кілька черг будинку: кожна — однаковим коротким блоком; «у місті екстрені» — один раз унизу
     blocks, city = [], ""
@@ -332,7 +334,8 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     text += (f"{house}\n\n" if house else "") + "\n\n".join(blocks) + "\n\n" + MULTI_WHY
     if city:
         text += f"\n\n{city}"
-    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin))
+    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin,
+                                       ask_dark="🔴" not in text))
 
 
 CITY_EM_LINE = "🚨 У Дніпрі екстрені"
@@ -449,24 +452,52 @@ def _street_label(street: str) -> str:
     return street if typed else f"вул. {street}"
 
 
+async def _need_place(cb: CallbackQuery) -> dict | None:
+    """Людина з групою або з адресою будинку без черги; інакше — екран вибору групи."""
+    u = await db.get_user(cb.from_user.id)
+    return u if _no_queue(u) else await _need_group(cb)
+
+
 @router.callback_query(kb.Nav.filter(F.to == "report"))
 async def report_menu(cb: CallbackQuery):
-    if not (u := await _need_group(cb)):
+    if not (u := await _need_place(cb)):
         return
-    text = (
-        f"🙋 <b>Як у тебе зараз?</b> · {_pname(u)} · група <b>{u['grp']}</b>\n\n"
-        f"{_crowd_line(await db.report_stats(u['grp'], provider=_prov(u)))}\n\nТвій звіт допоможе сусідам."
-    )
+    if _no_queue(u):
+        head, crowd = f"🏠 {escape(u['street'])}, {escape(u['house'])}", ""
+    else:
+        head = f"{_pname(u)} · група <b>{u['grp']}</b>"
+        crowd = f"{_crowd_line(await db.report_stats(u['grp'], provider=_prov(u)))}\n\n"
+    text = (f"🙋 <b>Як у тебе зараз?</b> · {head}\n\n{crowd}"
+            "Нема світла — натисни, і я пошукаю причину й підкажу, що робити.")
     await edit(cb, text, kb.report_kb())
 
 
 @router.callback_query(kb.Report.filter())
 async def report(cb: CallbackQuery, callback_data: kb.Report):
-    if not (u := await _need_group(cb)):
+    if not (u := await _need_place(cb)):
         return
-    await db.add_report(cb.from_user.id, u["grp"], callback_data.status, _prov(u))
-    stats = await db.report_stats(u["grp"], provider=_prov(u))
-    await edit(cb, f"✅ Дякую! Записав: {ICON[callback_data.status]}\n\n{_crowd_line(stats)}", kb.report_kb())
+    # без черги теж записуємо: звіт бачать сусіди з того самого будинку
+    await db.add_report(cb.from_user.id, u["grp"] or "", callback_data.status, _prov(u))
+    crowd = _crowd_line(await db.report_stats(u["grp"], provider=_prov(u))) if u["grp"] else ""
+    if callback_data.status == "off":  # «у всіх є, а в мене нема» — пояснюємо, чому
+        d = await diagnose.diagnose(u)
+        text = f"🔎 <b>Чому нема світла</b> · {datetime.now(TZ):%H:%M}\n\n{d.text}" + (f"\n\n{crowd}" if crowd else "")
+        await edit(cb, text, kb.diag_kb(d.ask))
+        return
+    await edit(cb, f"✅ Дякую! Записав: {ICON[callback_data.status]}\n\n{crowd}".rstrip(), kb.report_kb())
+
+
+@router.callback_query(kb.Stairs.filter())
+async def stairs(cb: CallbackQuery, callback_data: kb.Stairs):
+    """Відповідь «чи є світло в під'їзді»: є — справа у квартирі, нема — у будинку чи лінії."""
+    if not (u := await _need_place(cb)):
+        return
+    if callback_data.v == "yes":
+        await db.del_report(cb.from_user.id)  # вибитий автомат — не відключення групи, сусідів не лякаємо
+        await edit(cb, diagnose.FLAT_TEXT, kb.diag_kb(False))
+        return
+    url = cek_site.CEK_URL if _prov(u) == "cek" else dtek_site.PAGE_URL
+    await edit(cb, diagnose.house_text(u), kb.claim_kb(diagnose.claim(u), url, _pname(u)))
 
 
 SETTINGS_TEXT = "⚙️ <b>Налаштування</b>\n\nЗа скільки хвилин попереджати про відключення:"

@@ -632,6 +632,18 @@ async def report_stats(grp, minutes=30, provider="dtek"):
     return {r["status"]: r["c"] for r in rows}
 
 
+async def del_report(uid):
+    await _exec("DELETE FROM reports WHERE user_id=?", (uid,))
+
+
+async def house_reports(street: str, house: str, exclude: int, minutes: int = 60) -> dict[str, int]:
+    """Що відмітили інші люди з того самого будинку: {"on": n, "off": n}."""
+    rows = await _all("SELECT r.status, COUNT(*) c FROM reports r JOIN users u ON u.id=r.user_id "
+                      "WHERE u.street=? AND u.house=? AND u.id!=? AND r.ts>=? GROUP BY r.status",
+                      (street, house, exclude, int(time.time()) - minutes * 60))
+    return {r["status"]: r["c"] for r in rows}
+
+
 # --- повідомлення з чатів ---
 REPEAT_SEC = 12 * 3600  # той самий текст від тієї ж людини за 12 год — спам, не новий звіт
 

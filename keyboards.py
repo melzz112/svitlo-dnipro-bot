@@ -1,5 +1,5 @@
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import CopyTextButton, KeyboardButton, ReplyKeyboardMarkup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import groups as G
@@ -20,6 +20,11 @@ class SetProvider(CallbackData, prefix="prv"):
 
 class Report(CallbackData, prefix="rep"):
     status: str  # on | off
+
+
+class Stairs(CallbackData, prefix="str"):
+    """Діагностика «чому нема світла»: чи є світло в під'їзді / у сусідів."""
+    v: str  # yes | no
 
 
 class StreetPick(CallbackData, prefix="st"):
@@ -212,7 +217,7 @@ def sched_kb(day: str):
     return b.as_markup()
 
 
-def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False):
+def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False, ask_dark: bool = False):
     """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків.
     Список [(група, к-сть)] — будинок з кількома чергами: кнопка на кожну групу, де є адреси без світла."""
     multi = isinstance(outages, list)
@@ -226,10 +231,12 @@ def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False):
         else:
             text = f"🏠 Без світла: {g} ({n})" if i == 0 else f"🏠 {g} ({n})"
         b.button(text=text, callback_data=Nav(to="outages", arg=g))
+    if ask_dark:
+        b.button(text="🕯 А в мене нема — чому?", callback_data=Report(status="off"))
     if admin:
         b.button(text="🚦 Світлофор групи", callback_data=Nav(to="svitlofor"))
     _back(b)
-    b.adjust(2, *([len(shown)] if shown else []), *([1] if admin else []), 1)
+    b.adjust(2, *([len(shown)] if shown else []), *([1] if ask_dark else []), *([1] if admin else []), 1)
     return b.as_markup()
 
 
@@ -246,6 +253,29 @@ def report_kb():
     b.button(text="🕯 Нема світла", callback_data=Report(status="off"))
     _back(b)
     b.adjust(2, 1)
+    return b.as_markup()
+
+
+def diag_kb(ask: bool):
+    """Під поясненням «чому нема світла»; ask — причини не видно, питаємо про під'їзд."""
+    b = InlineKeyboardBuilder()
+    if ask:
+        b.button(text="💡 Так, у них є", callback_data=Stairs(v="yes"))
+        b.button(text="🕯 Ні, теж нема", callback_data=Stairs(v="no"))
+    b.button(text="🔄 Перевірити ще раз", callback_data=Report(status="off"))
+    b.button(text="💡 Уже дали", callback_data=Report(status="on"))
+    _back(b)
+    b.adjust(*([2] if ask else []), 2, 1)
+    return b.as_markup()
+
+
+def claim_kb(text: str, url: str, name: str):
+    b = InlineKeyboardBuilder()
+    b.button(text="📋 Скопіювати текст заявки", copy_text=CopyTextButton(text=text))
+    b.button(text=f"🌐 Сайт {name}", url=url)
+    b.button(text="🔄 Перевірити ще раз", callback_data=Report(status="off"))
+    _back(b)
+    b.adjust(1)
     return b.as_markup()
 
 
