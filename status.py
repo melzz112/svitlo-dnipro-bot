@@ -351,6 +351,8 @@ async def verdict(grp: str, provider: str, brief: bool = False) -> str:
     if not city_em and not is_emergency_alert(alert) and (sched_line := _schedule_line(today_slots, slot, t)) \
             and not (brief and "більше без" in sched_line):  # коротко — лише коли графік щось обіцяє
         lines.append(sched_line)
+        if slot and sv != "on" and (fact := await _honest_line(provider, grp, sch)):
+            lines.append(fact)
     return "\n".join(lines).rstrip()
 
 
@@ -402,6 +404,16 @@ def _streets_word(n: int) -> str:
     if n % 10 == 1 and n % 100 != 11:
         return "вулиця"
     return "вулиці" if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else "вулиць"
+
+
+async def _honest_line(provider: str, grp: str, sch: dict) -> str | None:
+    import honest
+
+    try:
+        return await honest.line(provider, grp, sch)
+    except Exception:  # статистика — не привід зламати «Зараз»
+        log.exception("чесний графік")
+        return None
 
 
 async def house_seen(user: dict) -> dict | None:

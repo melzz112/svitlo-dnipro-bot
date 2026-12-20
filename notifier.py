@@ -875,6 +875,13 @@ async def twin_geo(bot: Bot):
         _twin_geo_next = time.monotonic() + 600
 
 
+async def honest_step(bot: Bot):
+    """Чесний графік (honest.py): запам'ятати слоти, що йдуть, і звірити завершені з датчиками."""
+    import honest
+
+    await honest.step()
+
+
 async def loop(bot: Bot, every=60):
     """Сайт ДТЕК — раз на хвилину; аварії, «люди пишуть» і екстрені — кожні 15 с; графік — раз на хвилину."""
     asyncio.create_task(directory_refresh.run(bot))  # оновлення довідника (/db) — своїм темпом
@@ -882,7 +889,8 @@ async def loop(bot: Bot, every=60):
     n = 0
     while True:
         for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
-                    health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo) + (
+                    health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo,
+                    honest_step) + (
                 (tick,) if n % 4 == 0 else ()):
             try:
                 await job(bot)

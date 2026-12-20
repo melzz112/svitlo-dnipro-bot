@@ -22,6 +22,7 @@ import directory_refresh
 import dtek_http
 import dtek_site
 import groups as G
+import honest
 import keyboards as kb
 import stats
 from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
@@ -270,6 +271,8 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
         text = f"{em}\n\n" + text
     if slots and await db.get_emergency(_prov(u)):
         text += "\n\n⚠️ Зараз діють екстрені — графік на завтра діятиме, якщо їх скасують."
+    if slots and not em and (fact := await honest.summary(_prov(u), u["grp"])):
+        text += f"\n\n{fact}"
     if slots is not None and (label := schedule.label()):
         text += f"\n\n{label}"
     elif slots is None and schedule.emergency:

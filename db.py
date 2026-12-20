@@ -127,6 +127,12 @@ CREATE TABLE IF NOT EXISTS house_outages(
     street TEXT NOT NULL, num TEXT NOT NULL, kind TEXT NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER,
     src TEXT NOT NULL DEFAULT 'dtek', PRIMARY KEY(street, num, start_ts)
 );
+-- чесний графік (honest.py): слот відключення й на скільки хвилин пізніше / раніше кінця датчики побачили світло
+CREATE TABLE IF NOT EXISTS slot_facts(
+    provider TEXT NOT NULL, grp TEXT NOT NULL, start_ts INTEGER NOT NULL, end_ts INTEGER NOT NULL,
+    settled INTEGER NOT NULL DEFAULT 0, delay_min INTEGER, sensors INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(provider, grp, start_ts)
+);
 CREATE INDEX IF NOT EXISTS house_outages_end ON house_outages(end_ts);
 """
 
