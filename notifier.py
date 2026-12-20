@@ -515,6 +515,10 @@ async def _set_next(at_monotonic: float):
     await db.kv_set("site_next_ts", str(int(time.time() + at_monotonic - time.monotonic())))
 
 
+# стан будинку (kv house:<id>) правлять і сайт ДТЕК, і датчики-близнюки: «прочитати — надіслати — записати» по черзі
+_STATE_LOCK = asyncio.Lock()
+
+
 async def site_check(bot: Bot):
     """Сайт ДТЕК, «Перевірити адресу» — бережно: раз на 10 хв (під час аварій — 5), лише вулиці з
     підписниками, 3–5 с між запитами; відмова сайту -> DTEK_BACKOFF_SEC тиші. Людина щойно вказала адресу —
@@ -547,26 +551,27 @@ async def site_check(bot: Bot):
         await health.mark("dtek", False, repr(e))
         await db.kv_set("site_probe", json.dumps({"ok": False, "ts": int(time.time()), "err": str(e)[:80]}, ensure_ascii=False))
         return
-    await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()), "houses": len(probe.houses)}))
-    await _mark_checked(streets, probe.failed, addr_users)
-    await health.mark("dtek", True)
-    if probe.page_fetched:  # сторінку тягнули (раз на ~20 хв) — заодно свіже вікно «Шановні клієнти!»
-        providers.set_notice("dtek", probe.attention)
-    for u, street, h in dtek_site.resolve_pending(probe, pending, cands):
-        await _send(bot, u["id"], await _finish_address(u, street, h), urgent=True)
-        await asyncio.sleep(0.05)
-    for change in await dtek_site.apply(probe):
-        log.info("сайт ДТЕК: %s", change)
-    for uid, text, mode in await dtek_site.apply_users(probe, addr_users):
-        await house_push(bot, uid, text, mode)  # будинок людини — і вночі
-        await asyncio.sleep(0.05)
-    if n := await dtek_site.record_incidents(probe.houses):
-        log.info("сайт ДТЕК: нових аварій по чергах: %d", n)
-    if regular:
-        await _set_next(started + await poll_interval(addr_users))
-    if time.monotonic() - _site_warned > 3600 and probe.failed:
-        _site_warned = time.monotonic()
-        log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))
+    async with _STATE_LOCK:  # обхід тривав хвилини; далі пишемо стан будинків — не разом з пушами датчиків
+        await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()), "houses": len(probe.houses)}))
+        await _mark_checked(streets, probe.failed, addr_users)
+        await health.mark("dtek", True)
+        if probe.page_fetched:  # сторінку тягнули (раз на ~20 хв) — заодно свіже вікно «Шановні клієнти!»
+            providers.set_notice("dtek", probe.attention)
+        for u, street, h in dtek_site.resolve_pending(probe, pending, cands):
+            await _send(bot, u["id"], await _finish_address(u, street, h), urgent=True)
+            await asyncio.sleep(0.05)
+        for change in await dtek_site.apply(probe):
+            log.info("сайт ДТЕК: %s", change)
+        for uid, text, mode in await dtek_site.apply_users(probe, addr_users):
+            await house_push(bot, uid, text, mode)  # будинок людини — і вночі
+            await asyncio.sleep(0.05)
+        if n := await dtek_site.record_incidents(probe.houses):
+            log.info("сайт ДТЕК: нових аварій по чергах: %d", n)
+        if regular:
+            await _set_next(started + await poll_interval(addr_users))
+        if time.monotonic() - _site_warned > 3600 and probe.failed:
+            _site_warned = time.monotonic()
+            log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))
 
 
 async def house_push(bot: Bot, uid: int, text: str, mode: str, markup=None):
@@ -882,18 +887,41 @@ async def honest_step(bot: Bot):
     await honest.step()
 
 
+async def _site_loop(bot: Bot, pause: float, first_done: asyncio.Event):
+    """site_check окремо від решти: обхід до 30 вулиць з паузами 3–5 с триває хвилини, а пуш датчика має йти одразу."""
+    while True:
+        try:
+            await site_check(bot)
+        except Exception:
+            log.exception("notifier site_check failed")
+        first_done.set()
+        await asyncio.sleep(pause)
+
+
 async def loop(bot: Bot, every=60):
-    """Сайт ДТЕК — раз на хвилину; аварії, «люди пишуть» і екстрені — кожні 15 с; графік — раз на хвилину."""
+    """Аварії, датчики, «люди пишуть» і екстрені — кожні 15 с; графік — раз на хвилину; сайт ДТЕК — окремою задачею."""
+    first_done = asyncio.Event()
+    site = asyncio.create_task(_site_loop(bot, every // 4, first_done))
+    try:
+        await _jobs_loop(bot, every, first_done)
+    finally:
+        site.cancel()
+
+
+async def _jobs_loop(bot: Bot, every: int, site_seen: asyncio.Event):
     asyncio.create_task(directory_refresh.run(bot))  # оновлення довідника (/db) — своїм темпом
     asyncio.create_task(sweep.run())  # обхід усіх вулиць міста — «Зараз» бачить усі адреси групи
     n = 0
     while True:
-        for job in (site_check, svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
+        for job in (svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
                     health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo,
                     honest_step) + (
                 (tick,) if n % 4 == 0 else ()):
+            if job is emergency_check and not site_seen.is_set():
+                continue  # вікно «Шановні клієнти!» дає перший обхід; YASNO знає лише про всю область — хибний пуш місту
             try:
-                await job(bot)
+                async with _STATE_LOCK:
+                    await job(bot)
             except Exception:
                 log.exception("notifier %s failed", job.__name__)
         n += 1
