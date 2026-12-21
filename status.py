@@ -197,6 +197,54 @@ async def partial_outage(grp: str, provider: str, alert: dict | None, slot, now:
     return bool(s and s.get("off") and s["off"] < PARTIAL_SHARE * s.get("total", 0))
 
 
+OWN_REPORT_SEC = 3600  # відповідь самої людини «є / нема світла» — найточніше, але недовго
+
+
+async def _own_answer(user: dict, grp: str, provider: str) -> str | None:
+    """«Є / нема», яке людина відмітила сама, — поки після цього в будинку чи групі нічого не змінилось."""
+    own = await db.own_report(user["id"], OWN_REPORT_SEC)
+    if not own:
+        return None
+    log_ = json.loads(await db.kv_get(f"house_log:{user['id']}") or "[]")
+    changed = [t for t in (log_[-1] if log_ else []) if t]
+    if own[0] == "off" and (on := json.loads(await db.kv_get(f"onsent:{provider}:{grp}") or "null")):
+        changed.append(on.get("ts", 0))
+    return None if max(changed, default=0) > own[1] else own[0]
+
+
+async def dark_now(user: dict, grp: str, sch: dict) -> tuple[bool, float | None]:
+    """У людини вже темно? -> (так/ні, обіцяний кінець або None). Від найточнішого: що сказала сама людина, відкрите
+    відключення будинку, датчик-близнюк, сайт ДТЕК про будинок, далі група — датчики й офіційна аварія."""
+    import dtek_site
+    import twins
+
+    now, provider = datetime.now(TZ), user.get("provider") or "dtek"
+    ts = now.timestamp()
+    rec = json.loads(await db.kv_get(f"house:{user['id']}") or "null")
+    end = dtek_site.dt_ts((rec or {}).get("end") or "")
+    if own := await _own_answer(user, grp, provider):
+        return own == "off", end
+    if rec:
+        return True, end
+    if user.get("street") and user.get("house"):
+        link = await twins.best_link(user["street"], user["house"])
+        if twin := (await twins.alive_sensors(ts)).get(link["channel"]) if link else None:
+            return twin["status"] == "off", None
+        seen = await house_seen(user) if provider == "dtek" else None
+        if seen and seen.get("kind") and ts - seen.get("ts", 0) <= FRESH_SEC:
+            end = dtek_site.dt_ts(seen.get("end") or "")
+            if not end or end > ts:
+                return True, end
+    view = await sensors_view(grp, provider)
+    if view:
+        return view == "off", None
+    alert, slot, _, _ = await official_outage(grp, provider, sch, now)
+    if alert and not await partial_outage(grp, provider, alert, slot, now):
+        until = _until_dt(alert["until"], alert["ts"])
+        return True, until.timestamp() if until else None
+    return False, None
+
+
 async def _recent_end(grp: str, provider: str, sch: dict, now: datetime) -> float | None:
     """Коли (за останні 3 год) офіційно скінчилось відключення групи: «до …» аварії минуло, сайт ДТЕК написав
     «екстрене закінчилось» або скінчився слот графіка. None — офіційних відключень останнім часом не було."""

@@ -442,18 +442,21 @@ async def fetch_raw() -> str:
 
 
 async def fetch_tg_points() -> list[Point]:
-    """Стани датчиків Світлобота з Telegram-каналів (таблиця svitlobot_tg, заповнює userbot)."""
+    """Стани датчиків Світлобота з Telegram-каналів (таблиця svitlobot_tg, заповнює userbot).
+    «Нема» понад DEAD_OFF_SEC — датчик лежить, а не світло: у частку групи не рахуємо."""
     import db as _db
+    from twins import DEAD_OFF_SEC
 
     rows = await _db.svitlobot_tg_all()
     if not rows:
         raise SourceError("TG-дані: юзербот ще не передав статуси каналів")
+    dead = time.time() - DEAD_OFF_SEC
     return [Point(
         id=r["channel"], status=r["status"],
         changed=datetime.fromtimestamp(r["changed_at"], tz=TZ) if r["changed_at"] else None,
         address="", slug=r["channel"], subscribers=0,
         provider=r["provider"], grp=r["grp"],
-    ) for r in rows if r["status"] in (ON, OFF)]
+    ) for r in rows if r["status"] == ON or (r["status"] == OFF and r["changed_at"] >= dead)]
 
 
 def tg_mode() -> bool:
@@ -593,7 +596,10 @@ async def apply(points: list[Point], now: float | None = None) -> list[Change]:
 async def group_state(provider: str, grp: str, max_age: float | None = None) -> dict | None:
     """Свіжий стан групи за датчиками (для «Зараз»): {"state", "on", "off", "maint", "ts", "since"} або None."""
     import db
+    import health
 
+    if tg_mode() and not await health.userbot_alive():
+        return None
     s = json.loads(await db.kv_get(_key(provider, grp)) or "null")
     max_age = max_age if max_age is not None else max(3 * SVITLOBOT_POLL_INTERVAL, 10 * 60)
     if not s or time.time() - s.get("ts", 0) > max_age:

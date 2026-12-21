@@ -3,6 +3,7 @@
 """
 import json
 import tempfile
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -470,6 +471,17 @@ class BackoffTests(unittest.IsolatedAsyncioTestCase):
         """TG-режим: стани вже в нашій БД — читаємо щохвилини."""
         with patch.object(svb, "SVITLOBOT_TOKEN_SERVICE_URL", ""), patch.object(svb, "SVITLOBOT_API_URL", ""):
             self.assertEqual(await self._next_after_ok(), 60)
+
+
+class TgPointsTests(unittest.IsolatedAsyncioTestCase):
+    async def test_long_dead_sensors_do_not_count(self):
+        """«Нема» понад 3 доби — датчик лежить, а не світло; давнє «є» — нормально (канал пише лише про зміни)."""
+        import db
+
+        now, day = int(time.time()), 86400
+        for ch, st, ago in (("dead", "off", 3 * day + 60), ("off", "off", 3 * day - 600), ("steady", "on", 30 * day)):
+            await db.svitlobot_tg_upsert(ch, "dtek", "3.1", st, now - ago)
+        self.assertEqual({p.id for p in await svb.fetch_tg_points()}, {"off", "steady"})
 
 
 if __name__ == "__main__":

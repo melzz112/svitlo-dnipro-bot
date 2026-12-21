@@ -32,7 +32,7 @@ async def build() -> str:
     now = int(time.time())
     total = await _one("SELECT COUNT(*) FROM users")
     with_grp = await _one("SELECT COUNT(*) FROM users WHERE grp IS NOT NULL")
-    notify = await _one("SELECT COUNT(*) FROM users WHERE grp IS NOT NULL AND notify_on=1")
+    notify = await _one("SELECT COUNT(*) FROM users WHERE grp IS NOT NULL AND notify_on=1 AND blocked=0")
     with_addr = await _one("SELECT COUNT(*) FROM users WHERE street!='' AND house!=''")
     new_24 = await _one("SELECT COUNT(*) FROM users WHERE created>=?", (now - DAY,))
     new_7 = await _one("SELECT COUNT(*) FROM users WHERE created>=?", (now - WEEK,))

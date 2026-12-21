@@ -26,6 +26,7 @@ from telethon.tl.types import ChatInviteAlready, PeerUser
 import chat_streets
 import db
 import groups as G
+import health
 from config import API_HASH, API_ID, CHANNELS, CHATS, TZ
 from parse import dedup_text, parse_channel, parse_schedule_posts, parse_user, ukey
 
@@ -288,9 +289,21 @@ async def _join_missing_svb(client, channels: dict[str, dict], joined: list | No
     return True
 
 
+async def heartbeat(client):
+    """Пульс раз на хвилину, лише поки є зв'язок з Telegram: за ним бот вирішує, чи вірити датчикам (health.py)."""
+    while True:
+        try:
+            if client.is_connected():
+                await health.beat()
+        except Exception as e:  # БД зайнята — наступний удар за хвилину
+            log.warning("heartbeat: %r", e)
+        await asyncio.sleep(health.BEAT_EVERY_SEC)
+
+
 async def _svb_background(client, channels: dict[str, dict], entities: list):
     """Стан підписаних каналів одразу, далі — вступ у решту без блокування (flood wait чекаємо тут)."""
     await _backfill_svb(client, entities)
+    _keep(heartbeat(client))  # лише тепер: до цього стани в БД могли застаріти за час простою
     while True:
         joined: list = []
         done = await _join_missing_svb(client, channels, joined)
@@ -413,6 +426,8 @@ async def main():
         svb_entities = await _register_joined_svb(client, svb_channels)
         client.add_event_handler(_on_svb_post, events.NewMessage(func=_is_svb_chat))
         _keep(_svb_background(client, svb_channels, svb_entities))
+    else:
+        _keep(heartbeat(client))
 
     log.info("Слухаю: %d каналів, %d чатів, %d svitlobot", len(channels), len(user_chats), len(svb_entities))
     await client.run_until_disconnected()

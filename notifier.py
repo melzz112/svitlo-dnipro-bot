@@ -3,7 +3,7 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 
 from aiogram import Bot
@@ -16,11 +16,12 @@ import health
 import dtek_http
 import dtek_site
 import keyboards as kb
+import outlook
 import providers
 import status
 import svitlobot
 import sweep
-from config import (CITY, CROWD_MIN, DIGEST_HOUR, QUIET_FROM, QUIET_TO, DTEK_POLL_FAST_SEC, DTEK_POLL_INTERVAL_SEC, DTEK_STREETS, SOURCE, SVITLOBOT_ENABLED,
+from config import (CITY, CROWD_MIN, DIGEST_HOUR, EVENING_HOUR, QUIET_FROM, QUIET_TO, DTEK_POLL_FAST_SEC, DTEK_POLL_INTERVAL_SEC, DTEK_STREETS, SOURCE, SVITLOBOT_ENABLED,
                     SVITLOBOT_BACKOFF_SEC, TZ)
 from providers import get_schedule
 from render import Pic, caption_fits, day_text, hm, now_h, now_status, schedule_pic
@@ -57,12 +58,13 @@ async def in_quiet(uid: int) -> bool:
     return bool(u.get("quiet")) and _quiet_hour(datetime.now(TZ).hour)
 
 
+EVENING_END = 23  # пізніше про завтра вже не пишемо
 RATE_MAX, RATE_WINDOW = 6, 3600  # групових пушів на людину за годину; решту згортаємо в одне «ще N»
 _rate: dict[int, list[float]] = {}
 _skipped: dict[int, int] = {}
 
 
-MUTE_TOPICS = ("sched", "warn", "group", "house", "poll")  # графік, нагадування, група, мій будинок, опитування близнюків
+MUTE_TOPICS = ("sched", "warn", "evening", "group", "house", "poll")  # графік, нагадування, завтра, група, мій будинок, опитування близнюків
 MUTE_DIRS = ("off", "on")  # вимкнули / дали
 
 
@@ -116,7 +118,7 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic 
         await db.bump("push")
         return msg
     except TelegramForbiddenError:
-        await db.set_user(uid, notify_on=0)  # заблокував бота
+        await db.set_user(uid, blocked=1)  # не notify_on: то вибір людини, а блокування зніме /start
         await db.bump("blocked")
     except Exception as e:
         log.warning("send %s failed: %r", uid, e)
@@ -152,6 +154,66 @@ async def _send_or_edit(bot: Bot, uid: int, key: str, text: str, *, cat, urgent:
         await db.kv_set(key, json.dumps({"id": mid, "ts": int(time.time()), "text": text}, ensure_ascii=False))
 
 
+def _warn_slots(days: dict, grp: str, dates: dict) -> list[tuple[float, float, str]]:
+    """Відключення, про які варто попередити: [(початок, кінець, ключ дня й початку)], години від сьогоднішньої півночі
+    (завтрашні — 24+). Що триває через північ — одне відключення. Сьогоднішнє з 00:00 пропускаємо: про нього
+    сказали ввечері, або воно тягнеться з учора."""
+    out: list[tuple[float, float, str]] = []
+    for day, shift in (("today", 0), ("tomorrow", 24)):
+        slots = days[day].groups.get(grp, []) if day in days else []
+        for s in sorted((s for s in slots if s.kind == "off"), key=lambda s: s.start):
+            a, b = s.start + shift, s.end + shift
+            if out and a <= out[-1][1]:
+                out[-1] = (out[-1][0], max(b, out[-1][1]), out[-1][2])
+            else:
+                out.append((a, b, f"{dates[day]}|{s.start}"))
+    return [x for x in out if x[0] > 0]
+
+
+def _clock(h: float) -> str:
+    return hm(h if h <= 24 else h - 24)
+
+
+async def _warn_text(u: dict, g: str, days: dict, start: float, end: float, left: int, who: str, emergency: bool) -> str:
+    """Попередження перед відключенням; якщо в людини вже темно — не «скоро вимкнуть», а до скільки ще темно."""
+    sch = {day: d.groups for day, d in days.items()}
+    try:
+        dark, until = await status.dark_now(u, g, sch)
+    except Exception:  # не з'ясували — звичайне попередження
+        log.exception("чи темно в %s", u["id"])
+        dark, until = False, None
+    if not dark:
+        return f"🔔 Через {left} хв вимкнуть світло{who} ({hm(start % 24)}–{_clock(end)}). Заряджай павербанк!"
+    midnight = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    slot_end = midnight + timedelta(hours=end)
+    later = datetime.fromtimestamp(until, TZ) if until and until > slot_end.timestamp() else None
+    # до півночі, а графіка на завтра ще немає — може тягтися й далі
+    approx = "щонайменше" if not later and end == 24 and g not in sch.get("tomorrow", {}) else "приблизно"
+    text = (f"🕯 Світла в тебе вже немає, а о {hm(start % 24)} починається відключення за графіком{who}. "
+            f"Темно буде {approx} до <b>{later or slot_end:%H:%M}</b>.")
+    if emergency:
+        text += "\n🚨 Діють екстрені, тож може бути й довше."
+    return text
+
+
+async def _evening(bot: Bot, u: dict, days: dict, dates: dict, emergency: bool, t: float):
+    """🌙 «Завтра двома словами» — раз на вечір, щойно є графік на завтра. Завтра без відключень — новина лише тоді,
+    коли сьогодні вони були."""
+    grps, today, tomorrow = db.user_groups(u), days["today"].groups, days["tomorrow"].groups if "tomorrow" in days else {}
+    if not EVENING_HOUR <= t < EVENING_END or muted(u, ("evening", None)) or not all(g in tomorrow for g in grps):
+        return
+    if not any(tomorrow[g] or today.get(g) for g in grps):
+        return
+    if not await db.mark_sent(f"evening:{dates['tomorrow']}:{u['id']}"):
+        return
+    lines = ["🌙 <b>Завтра двома словами</b>"]
+    lines += [outlook.tomorrow_text(tomorrow[g], g if len(grps) > 1 else "") for g in grps]
+    if emergency:
+        lines.append("🚨 Зараз діють екстрені, тож графік може не спрацювати.")
+    await _send(bot, u["id"], "\n".join(lines), cat=("evening", None), markup=kb.evening_kb())
+    await asyncio.sleep(0.05)
+
+
 async def tick(bot: Bot):
     today = datetime.now(TZ).date()
     dates = providers.schedule_dates(today)
@@ -173,7 +235,7 @@ async def tick(bot: Bot):
             if c.date in dates.values():
                 changes.setdefault(c.grp, []).append(change_text(c, name, emergency and c.day == "today", t))
         for u in users:
-            if not u["notify_on"] or _prov(u) != prov:
+            if not db.wants_push(u) or _prov(u) != prov:
                 continue
             grps = db.user_groups(u)  # у будинку з кількома чергами — про кожну
             for g in grps:
@@ -182,17 +244,14 @@ async def tick(bot: Bot):
                     await asyncio.sleep(0.05)
             # 2) попередження перед відключенням — шлемо і під час екстрених (так просять користувачі)
             for g in grps:
-                for s in days["today"].groups.get(g, []):
-                    if s.kind != "off":
-                        continue
-                    left = (s.start - t) * 60
-                    if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{today}:{u['id']}:{prov}:{s.start}"):
+                for start, end, key in _warn_slots(days, g, dates):
+                    left = round((start - t) * 60)
+                    day, _, at = key.partition("|")
+                    if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{day}:{u['id']}:{prov}:{at}"):
                         who = f" у групі {g}" if len(grps) > 1 else ""
-                        await _send(
-                            bot, u["id"], f"🔔 Через {int(left)} хв вимкнуть світло{who} ({hm(s.start)}–{hm(s.end)}). "
-                                          "Заряджай павербанк!",
-                            cat=("warn", "off"),
-                        )
+                        await _send(bot, u["id"], await _warn_text(u, g, days, start, end, left, who, bool(emergency)),
+                                    cat=("warn", "off"))
+            await _evening(bot, u, days, dates, bool(emergency), t)
 
 
 def change_text(c, name: str, emergency: bool = False, now: float | None = None) -> tuple[str, Pic | None]:
@@ -272,7 +331,7 @@ async def send_alerts(bot: Bot):
     alerts = await db.pending_alerts()
     if not alerts:
         return
-    users = [u for u in await db.users_with_group() if u["notify_on"]]
+    users = [u for u in await db.users_with_group() if db.wants_push(u)]
     import config
 
     for a in alerts:
@@ -301,11 +360,21 @@ async def send_alerts(bot: Bot):
                         log.info("alert %s: тихо, група вже знає, що дають світло", a["key"])
                         continue
                     await mark_on(prov, a["grp"])
+        ahead = await _power_line(prov, [a["grp"]]) if a["kind"] == "on" and prov in db.PROVIDERS and a["grp"] != "*" else ""
         for u in users:
             if _matches(prov, u) and (a["grp"] == "*" or a["grp"] in db.user_groups(u)):
-                await _send(bot, u["id"], a["text"] + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
+                await _send(bot, u["id"], a["text"] + ahead + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
                             cat=("group", a["kind"] if a["kind"] in MUTE_DIRS else None))
                 await asyncio.sleep(0.05)  # ліміт Telegram ~30 повідомлень/с
+
+
+async def _power_line(prov: str, grps: list[str]) -> str:
+    """«🗓 За графіком світло буде приблизно 3 год, до 21:30» до пуша «дали»; збій графіка пуш не зупиняє."""
+    try:
+        return await outlook.power_line(prov, grps)
+    except Exception:
+        log.exception("на скільки дали світло: %s %s", prov, grps)
+        return ""
 
 
 def _now_off_by_schedule(sch, grp) -> bool:
@@ -383,13 +452,15 @@ async def crowd_check(bot: Bot):
             text = f"{head}\n👥 {n} людей за 15 хв"
             if places := [p for p, _ in c["places"].most_common(4)]:
                 text += "\n📍 " + ", ".join(escape(p) for p in places)
+            if new == "on" and not n_off and not official:  # дали всім, а не «почали вмикати»
+                text += await _power_line(prov, [grp])
             if emergency:
                 text += "\n⚠️ У місті діють екстрені — можуть знову вимкнути будь-коли" if new == "on" else (
                     "\n🚨 У місті офіційно діють екстрені відключення, графік не діє"
                 )
             text += "\n\n<i>Неофіційно — за повідомленнями в чатах</i>"
 
-            users = users if users is not None else [u for u in await db.users_with_group() if u["notify_on"]]
+            users = users if users is not None else [u for u in await db.users_with_group() if db.wants_push(u)]
             for u in users:
                 if grp in db.user_groups(u) and _prov(u) == prov:
                     await _send(bot, u["id"], text, cat=("group", new))
@@ -440,7 +511,7 @@ async def emergency_check(bot: Bot):
             text = f"✅ <b>{name}: екстрені відключення в Дніпрі скасували</b>\nЗнову діє графік.\n\n"
             sch = await get_schedule(provider=prov)
         log.info("emergency %s -> %s (%s)", prov, em.active, em.source)
-        users = users if users is not None else [u for u in await db.users_with_group() if u["notify_on"]]
+        users = users if users is not None else [u for u in await db.users_with_group() if db.wants_push(u)]
         for u in users:
             if _prov(u) == prov:
                 await _send(bot, u["id"], text + (now_status(sch.get("today", {}).get(u["grp"])) if sch else ""),
@@ -586,6 +657,8 @@ async def house_push(bot: Bot, uid: int, text: str, mode: str, markup=None):
             await db.kv_set(key, "")
         await _send_or_edit(bot, uid, key, text, cat=("house", "off"), urgent=True, max_age=3 * 86400, markup=markup)
     elif mode == "on":
+        u = await db.get_user(uid)
+        text += await _power_line(_prov(u), db.user_groups(u))
         prev = json.loads(await db.kv_get(key) or "null")
         await db.kv_set(key, "")
         reply_to = None
@@ -697,6 +770,8 @@ async def svitlobot_check(bot: Bot):
     if not SVITLOBOT_ENABLED or time.monotonic() < _svb_next:
         return
     _svb_next = time.monotonic() + svitlobot.poll_interval()
+    if svitlobot.tg_mode() and not await health.userbot_alive():
+        return  # стани застаріли; адміну про це каже health.check
     try:
         points = await svitlobot.fetch_points()
     except svitlobot.SourceError as e:
@@ -714,7 +789,7 @@ async def svitlobot_check(bot: Bot):
     changes = await svitlobot.apply(points)
     if not changes:
         return
-    users = [u for u in await db.users_with_group() if u["notify_on"]]
+    users = [u for u in await db.users_with_group() if db.wants_push(u)]
     for c in changes:
         log.info("світлобот: %s %s -> %s (%d/%d)", c.provider, c.grp, c.state, c.stat.on, c.stat.alive)
         if c.state == svitlobot.OFF:
@@ -726,7 +801,8 @@ async def svitlobot_check(bot: Bot):
             if await on_already(c.provider, c.grp):
                 continue
             await mark_on(c.provider, c.grp)
-        text = svitlobot.notify_text(c, db.PROVIDER_NAME[c.provider]) + "\n\n<i>За даними датчиків Світлобота</i>"
+        ahead = await _power_line(c.provider, [c.grp]) if c.state == svitlobot.ON else ""
+        text = svitlobot.notify_text(c, db.PROVIDER_NAME[c.provider]) + ahead + "\n\n<i>За даними датчиків Світлобота</i>"
         for u in users:
             if c.grp in db.user_groups(u) and _prov(u) == c.provider:
                 if await db.kv_get(f"house:{u['id']}"):
@@ -760,7 +836,7 @@ async def morning_digest(bot: Bot):
     if now.hour != DIGEST_HOUR or await db.kv_get(f"digest_day:{now:%Y-%m-%d}"):
         return
     await db.kv_set(f"digest_day:{now:%Y-%m-%d}", "1")
-    users = await db._all("SELECT * FROM users WHERE digest=1 AND notify_on=1")
+    users = await db._all("SELECT * FROM users WHERE digest=1 AND notify_on=1 AND blocked=0")
     for u in users:
         try:
             await _send(bot, u["id"], await digest_text(u), urgent=True)
@@ -816,7 +892,7 @@ async def _twin_event(bot: Bot, ev: dict, now: float, sch: dict, users: list[dic
         try:
             msg = await bot.send_message(p.uid, twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
         except TelegramForbiddenError:
-            await db.set_user(p.uid, notify_on=0)
+            await db.set_user(p.uid, blocked=1)
             continue
         except Exception as e:
             log.warning("twin poll %s: %r", p.uid, e)

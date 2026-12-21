@@ -615,7 +615,7 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
                 told = h.end
             else:
                 head = None
-            if head and u.get("notify_on", 1):
+            if head and db.wants_push(u):
                 try:
                     fc = await insights.forecast(h.kind, street, (h.groups or [u.get("grp") or ""])[0], h.start, h.end)
                 except Exception as e:  # прогноз — не привід не сказати про відключення
@@ -641,7 +641,7 @@ async def apply_users(probe_: Probe, users: list[dict]) -> list[tuple[int, str, 
             continue
         await db.kv_set(f"house:{u['id']}", "")
         await log_outage(u["id"], False)
-        if u.get("notify_on", 1):
+        if db.wants_push(u):
             out.append((u["id"], f"✅ <b>У твоєму будинку світло мало з'явитися</b>\n{street}, {num}\n"
                                  "<i>За даними сайту ДТЕК. Якщо світла ще немає — натисни «🙋 У мене є / нема світла».</i>",
                         "on"))
@@ -667,6 +667,7 @@ async def _twin_holds(u: dict, prev: dict, street: str, num: str, now: int) -> b
     """ДТЕК уже чистий, а датчик-близнюк ще «нема» -> чекаємо датчик, але не довше TWIN_WAIT_SENSOR_MAX_SEC;
     потім закриваємо за ДТЕК, а зв'язку — голос «не збіглося»."""
     import db
+    import health
     import twins
     from config import TWIN_WAIT_SENSOR_MAX_SEC
 
@@ -675,6 +676,8 @@ async def _twin_holds(u: dict, prev: dict, street: str, num: str, now: int) -> b
         return False
     if prev.get("src") == "twin":  # ДТЕК цього відключення ще не показував — «дали» скаже датчик
         return now - rows[0]["changed_at"] <= twins.DEAD_OFF_SEC
+    if not await health.userbot_alive(now):
+        return False  # стан датчика застарів — віримо ДТЕК; зв'язок не винен, тож і голосу «не збіглося» немає
     since = prev.get("dtek_clean_ts") or now
     if now - since <= TWIN_WAIT_SENSOR_MAX_SEC:
         if not prev.get("dtek_clean_ts"):

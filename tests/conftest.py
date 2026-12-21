@@ -32,6 +32,17 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(notifier, "_site_last", -1e9)
     monkeypatch.setattr(notifier, "_rate", {})
     monkeypatch.setattr(notifier, "_skipped", {})
+    import health
+
+    async def alive(now=None):  # юзербот на зв'язку; справжню перевірку пульсу тестує test_heartbeat.py
+        return True
+
+    monkeypatch.setattr(health, "userbot_alive", alive)
+
+    async def no_line(prov, grps):  # пуш «дали» питає графік, тобто мережу; справжній рядок тестує test_outlook.py
+        return ""
+
+    monkeypatch.setattr(notifier, "_power_line", no_line)
     import chat_streets
     monkeypatch.setattr(chat_streets, "index", chat_streets.StreetIndex())
     asyncio.run(db.init())

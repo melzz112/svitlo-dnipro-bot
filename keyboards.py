@@ -99,7 +99,7 @@ def house_reply_kb(nums: list[str]) -> ReplyKeyboardMarkup:
 
 
 class Toggle(CallbackData, prefix="tgl"):
-    what: str  # quiet | digest | m_<вид сповіщення> (sched, warn, group, house, off, on)
+    what: str  # quiet | digest | push_on | evening_off | m_<вид сповіщення> (sched, warn, evening, group, house, off, on)
 
 
 class TwinVote(CallbackData, prefix="tw"):
@@ -285,6 +285,7 @@ NOTIF_TOPICS = [
     ("group", "👥 Аварії, датчики й чати по групі"),
     ("sched", "📅 Графік з'явився / змінився"),
     ("warn", "⏰ Нагадування перед відключенням"),
+    ("evening", "🌙 Завтра двома словами (ввечері)"),
     ("poll", "❓ Опитування для навчання бота"),
 ]
 NOTIF_DIRS = [("off", "🕯 Коли вимикають"), ("on", "💡 Коли дають світло")]
@@ -304,13 +305,27 @@ def notif_kb(user: dict):
     return b.as_markup()
 
 
+def evening_kb():
+    b = InlineKeyboardBuilder()
+    b.button(text="📅 Графік на завтра", callback_data=Nav(to="sched", arg="tomorrow"))
+    b.button(text="🔕 Не надсилати вечорами", callback_data=Toggle(what="evening_off"))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def push_on_kb():
+    b = InlineKeyboardBuilder()
+    b.button(text="🔔 Увімкнути сповіщення", callback_data=Toggle(what="push_on"))
+    return b.as_markup()
+
+
 def settings_kb(user: dict):
     b = InlineKeyboardBuilder()
     prov = "ЦЕК" if user.get("provider") == "cek" else "ДТЕК"
     grp = user["grp"] or ("без черги" if user.get("street") and user.get("house") else "—")
     b.button(text=f"🔢 {prov} · група {grp}", callback_data=Nav(to="groups"))
     b.button(
-        text="🔔 Сповіщення: увімк" if user["notify_on"] else "🔕 Сповіщення: вимк",
+        text="🔔 Сповіщення: увімк" if user["notify_on"] and not user.get("blocked") else "🔕 Сповіщення: вимк",
         callback_data=Notify(value=0),
     )
     for m in (5, 15, 30, 60):

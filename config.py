@@ -26,6 +26,7 @@ CROWD_MIN = int(os.getenv("CROWD_MIN") or 3)
 CHANNEL_ALERTS = os.getenv("CHANNEL_ALERTS", "false").strip().lower() in ("1", "true", "yes", "on")
 QUIET_FROM = int(os.getenv("QUIET_FROM") or 23)  # тихі години (київський час), якщо людина їх увімкнула
 QUIET_TO = int(os.getenv("QUIET_TO") or 7)
+EVENING_HOUR = int(os.getenv("EVENING_HOUR") or 20)  # «завтра двома словами»: з цієї години, щойно є графік на завтра
 DIGEST_HOUR = int(os.getenv("DIGEST_HOUR") or 7)  # ранкове зведення  # скільки різних людей за 15 хв = «люди пишуть, що дали»
 
 from groups import DEFAULT as GROUPS  # noqa: E402 — типові 1.1 … 6.2; реальні черги (до 18.1+) — groups.known()

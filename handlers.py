@@ -209,10 +209,24 @@ async def start(m: Message, state: FSMContext):
     await state.clear()
     u = await db.get_user(m.from_user.id)
     await _remember_src(u, m.text)
+    if u.get("blocked"):
+        await db.set_user(u["id"], blocked=0)  # пише нам — отже, розблокував
     if not u["grp"] and not _no_queue(u):
         await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(None, _prov(u)))
     else:
         await m.answer(_menu_text(u), reply_markup=kb.main_menu())
+    if not u["notify_on"] and not u.get("self_off") and (m.text or "").startswith("/start"):
+        # давній запис: раніше блокування бота теж ставило notify_on=0 — чи це вибір людини, не знаємо, тож питаємо
+        await m.answer(PUSH_OFF_TEXT, reply_markup=kb.push_on_kb())
+
+
+PUSH_OFF_TEXT = "🔕 Сповіщення зараз вимкнені: я не напишу, коли вимикатимуть чи даватимуть світло."
+
+
+@router.callback_query(kb.Toggle.filter(F.what == "push_on"))
+async def push_on(cb: CallbackQuery, callback_data: kb.Toggle):
+    await db.set_user(cb.from_user.id, notify_on=1, self_off=0, blocked=0)
+    await edit(cb, "🔔 Сповіщення увімкнено. Налаштувати їх можна в «⚙️ Налаштування».", kb.main_menu())
 
 
 @router.callback_query(kb.SetProvider.filter())
@@ -515,9 +529,10 @@ async def settings(cb: CallbackQuery):
 async def notify(cb: CallbackQuery, callback_data: kb.Notify):
     u = await db.get_user(cb.from_user.id)
     if callback_data.value == 0:
-        await db.set_user(cb.from_user.id, notify_on=0 if u["notify_on"] else 1)
+        on = not db.wants_push(u)
+        await db.set_user(cb.from_user.id, notify_on=int(on), self_off=int(not on), blocked=0)
     else:
-        await db.set_user(cb.from_user.id, notify_min=callback_data.value, notify_on=1)
+        await db.set_user(cb.from_user.id, notify_min=callback_data.value, notify_on=1, self_off=0, blocked=0)
     await edit(cb, SETTINGS_TEXT, kb.settings_kb(await db.get_user(cb.from_user.id)))
 
 
@@ -540,6 +555,15 @@ NOTIF_TEXT = (
 @router.callback_query(kb.Nav.filter(F.to == "notif"))
 async def notif(cb: CallbackQuery):
     await edit(cb, NOTIF_TEXT, kb.notif_kb(await db.get_user(cb.from_user.id)))
+
+
+@router.callback_query(kb.Toggle.filter(F.what == "evening_off"))
+async def evening_off(cb: CallbackQuery, callback_data: kb.Toggle):
+    u = await db.get_user(cb.from_user.id)
+    mute = set(filter(None, (u.get("mute") or "").split(","))) | {"evening"}
+    await db.set_user(cb.from_user.id, mute=",".join(sorted(mute)))
+    await edit(cb, "🔕 Більше не писатиму ввечері про завтра.\nПовернути: «⚙️ Налаштування» → «🎛 Які сповіщення надсилати».",
+               kb.main_menu())
 
 
 @router.callback_query(kb.Toggle.filter(F.what.startswith("m_")))

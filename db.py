@@ -157,6 +157,8 @@ MIGRATIONS = [
     ("users", "digest", "0"),
     # інші черги будинку через кому: у ~7% будинків на сайті ДТЕК 2–3 черги, і хто в якій — ДТЕК не каже
     ("users", "grp_extra", "''"),
+    ("users", "blocked", "0"),  # Telegram каже, що людина заблокувала бота; знімає /start. notify_on — лише її власний вибір
+    ("users", "self_off", "0"),  # сповіщення вимкнула сама людина (0 при notify_on=0 — давній запис, причина невідома)
     ("dtek_houses", "grps", "''"),  # усі черги будинку через кому («13.1,17.1»); group_name — перша з них  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
 ]
 
@@ -282,6 +284,11 @@ async def set_user(uid, **fields):
     await get_user(uid)
     for k, v in fields.items():
         await _exec(f"UPDATE users SET {k}=? WHERE id=?", (v, uid))
+
+
+def wants_push(u: dict) -> bool:
+    """Чи слати людині сповіщення: не вимкнула їх сама і не заблокувала бота."""
+    return bool(u.get("notify_on", 1)) and not u.get("blocked")
 
 
 def user_groups(u: dict) -> list[str]:
@@ -510,7 +517,7 @@ async def addr_fails(limit: int = 10) -> list[dict]:
 
 async def users_in_group(operator: str, grp: str) -> list[dict]:
     return await _all("SELECT * FROM users WHERE (grp=? OR ','||grp_extra||',' LIKE '%,'||?||',%') "
-                      "AND COALESCE(provider,'dtek')=? AND notify_on=1", (grp, grp, operator))
+                      "AND COALESCE(provider,'dtek')=? AND notify_on=1 AND blocked=0", (grp, grp, operator))
 
 
 # --- аварії по чергах: одне зведене сповіщення групі на (черга, причина, кінець) ---
@@ -640,6 +647,13 @@ async def report_stats(grp, minutes=30, provider="dtek"):
 
 async def del_report(uid):
     await _exec("DELETE FROM reports WHERE user_id=?", (uid,))
+
+
+async def own_report(uid: int, max_age: int) -> tuple[str, int] | None:
+    """Що людина сама відмітила за останні max_age секунд: (on | off, коли) або None."""
+    rows = await _all("SELECT status, ts FROM reports WHERE user_id=? AND ts>=? ORDER BY ts DESC LIMIT 1",
+                      (uid, int(time.time()) - max_age))
+    return (rows[0]["status"], rows[0]["ts"]) if rows else None
 
 
 async def house_reports(street: str, house: str, exclude: int, minutes: int = 60) -> dict[str, int]:

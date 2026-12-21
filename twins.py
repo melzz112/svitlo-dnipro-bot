@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 import db
+import health
 from config import TWIN_NEAR_M
 
 CHANNELS_PATH = Path(__file__).with_name("svitlobot_channels.json")
@@ -106,6 +107,11 @@ DEAD_OFF_SEC = 3 * 86400  # канал пише лише при зміні; «с
 
 
 async def alive_sensors(now: float) -> dict[str, dict]:
+    """Датчики, стану яких зараз можна вірити. Юзербот мовчить — жодного."""
+    return await known_sensors(now) if await health.userbot_alive(now) else {}
+
+
+async def known_sensors(now: float) -> dict[str, dict]:
     """Датчики з адресою і відомим станом, крім тих, що «без світла» понад DEAD_OFF_SEC: {канал: {..., status, changed_at}}."""
     rows = {r["channel"]: r for r in await db._all("SELECT * FROM svitlobot_tg WHERE status != ''")}
     out = {}
@@ -222,6 +228,8 @@ async def pending_events(now: float, commit: bool = True) -> list[dict]:
     за TWIN_EVENT_MAX_AGE_SEC (після рестарту старе лише запам'ятовуємо). Новий датчик / перший запуск — без подій."""
     from config import TWIN_EVENT_MAX_AGE_SEC, TWIN_SETTLE_SEC
 
+    if not await health.userbot_alive(now):
+        return []  # нічого й не запам'ятовуємо: оживе — розберемо
     raw = await db.kv_get(SEEN_KEY)
     first = not raw
     seen = json.loads(raw) if raw else {}
@@ -294,7 +302,7 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
     links: dict[tuple[str, str], dict | None] = {}
     for u in users:
         street, num, prov = u.get("street") or "", u.get("house") or "", u.get("provider") or "dtek"
-        if not street or not num or not u.get("notify_on", 1):
+        if not street or not num or not db.wants_push(u):
             continue
         if (street, num) not in links:
             links[street, num] = await best_link(street, num)
@@ -424,7 +432,7 @@ async def pick_list(street: str, num: str, provider: str, now: float, offset: in
     limit = TWIN_PICK_MAX if limit is None else limit
     home = await _coords(street, num)
     items = []
-    for ch, s in (await alive_sensors(now)).items():
+    for ch, s in (await known_sensors(now)).items():
         if s.get("provider") and s["provider"] != provider:
             continue
         there = await _coords(s["street"], s["house"])
@@ -444,6 +452,8 @@ async def history_check(now: float):
     Датчик без історії до того часу — пропускаємо (даних немає)."""
     from config import TWIN_MATCH_WINDOW_SEC as W
 
+    if not await health.userbot_alive(now):
+        return  # подій датчиків може бракувати — «не погас» було б наклепом на зв'язок
     cursor = int(await db.kv_get(HIST_KEY) or 0)
     last = cursor
     for o in await db.house_outages_closed_since(cursor + 1):
