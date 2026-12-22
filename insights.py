@@ -75,6 +75,30 @@ async def _samples(kind: str, scope: str, value: str, since: int) -> list[dict]:
                          args)
 
 
+async def estimate(kind: str | None, street: str = "", grp: str = "", start: int | None = None, planned: int | None = None,
+                   now: float | None = None) -> int | None:
+    """Коли справді дадуть за схожими випадками (ті самі, що в forecast): обіцяне ДТЕК + його звичне запізнення, без
+    обіцяного — звична тривалість. None — даних замало, ДТЕК зазвичай вкладається або цей час уже минув."""
+    if kind not in OUT_KINDS:
+        return None
+    now = now or time.time()
+    for scope, value in (("street", street), ("grp", grp), ("city", "")):
+        if scope != "city" and not value:
+            continue
+        rows = await _samples(kind, scope, value, int(now - HISTORY_DAYS * 86400))
+        if len(rows) >= MIN_SAMPLES[scope]:
+            break
+    else:
+        return None
+    delays = [r["end_ts"] - r["planned_end_ts"] for r in rows if r["planned_end_ts"]]
+    if planned and len(delays) >= max(3, len(rows) // 2):
+        delay = statistics.median(delays)
+        eta = planned + delay if abs(delay) >= 15 * 60 else None
+    else:
+        eta = start + statistics.median([r["end_ts"] - r["start_ts"] for r in rows]) if start else None
+    return round(eta / 300) * 300 if eta and eta > now else None
+
+
 def _hm(ts: float) -> str:
     return datetime.fromtimestamp(ts, TZ).strftime("%H:%M")
 

@@ -53,7 +53,8 @@ async def _street_outages(street: str, num: str, now: float) -> int:
     return sum(1 for r in rows if (dtek_site.dt_ts(r["end_"] or "") or now + 1) > now)
 
 
-async def diagnose(user: dict) -> Diag:
+async def diagnose(user: dict, recheck: bool = True) -> Diag:
+    """recheck=False — лише порахувати (картка раз на хвилину), сайт ДТЕК позапланово не смикати."""
     now = datetime.now(TZ)
     ts = now.timestamp()
     prov = user.get("provider") or "dtek"
@@ -65,7 +66,7 @@ async def diagnose(user: dict) -> Diag:
     age = ts - (seen or {}).get("ts", 0)
     kind = seen.get("kind") if seen and age <= FRESH_SEC else None
     tail = ""
-    if has_addr and prov == "dtek" and age > RECHECK_SEC and not await dtek_site.site_blocked():
+    if recheck and has_addr and prov == "dtek" and age > RECHECK_SEC and not await dtek_site.site_blocked():
         dtek_site.poll_soon(user["street"])
         tail = "\n\n⏳ Питаю сайт ДТЕК про твій будинок. За хвилину натисни «🔄 Перевірити ще раз»."
     end = dtek_site.dt_ts(seen.get("end") or "") if kind else None

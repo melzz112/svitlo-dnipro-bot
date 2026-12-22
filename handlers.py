@@ -9,12 +9,13 @@ import logging
 import httpx
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineQuery, InputMediaPhoto, Message,
                            ReplyKeyboardRemove)
 
+import card
 import cek_site
 import db
 import diagnose
@@ -496,12 +497,38 @@ async def report(cb: CallbackQuery, callback_data: kb.Report):
     # без черги теж записуємо: звіт бачать сусіди з того самого будинку
     await db.add_report(cb.from_user.id, u["grp"] or "", callback_data.status, _prov(u))
     crowd = _crowd_line(await db.report_stats(u["grp"], provider=_prov(u))) if u["grp"] else ""
+    if card.on(u["id"]):
+        if callback_data.status == "off":
+            await edit(cb, "🕯 Записав. Стежу за твоїм світлом у картці нижче ⬇️", kb.report_kb())
+            await card.open_self(cb.bot, u["id"])
+            return
+        await card.said_on(cb.bot, u["id"])
     if callback_data.status == "off":  # «у всіх є, а в мене нема» — пояснюємо, чому
         d = await diagnose.diagnose(u)
         text = f"🔎 <b>Чому нема світла</b> · {datetime.now(TZ):%H:%M}\n\n{d.text}" + (f"\n\n{crowd}" if crowd else "")
         await edit(cb, text, kb.diag_kb(d.ask))
         return
     await edit(cb, f"✅ Дякую! Записав: {ICON[callback_data.status]}\n\n{crowd}".rstrip(), kb.report_kb())
+
+
+@router.callback_query(kb.CardBtn.filter())
+async def card_button(cb: CallbackQuery, callback_data: kb.CardBtn):
+    """Кнопки живої картки (card.py)."""
+    uid, a = cb.from_user.id, callback_data.a
+    u = await db.get_user(uid)
+    if a == "on":
+        await db.add_report(uid, u["grp"] or "", "on", _prov(u))
+        await card.said_on(cb.bot, uid)
+    elif a == "still":
+        await db.add_report(uid, u["grp"] or "", "off", _prov(u))
+        await card.still_dark(cb.bot, uid)
+    elif a == "more":
+        await card.toggle_more(cb.bot, uid)
+    elif a in ("yes", "no"):
+        if a == "yes":
+            await db.del_report(uid)  # вибитий автомат — не відключення групи, сусідів не лякаємо
+        await card.stairs(cb.bot, uid, a)
+    await _ack(cb)
 
 
 @router.callback_query(kb.Stairs.filter())
@@ -1042,6 +1069,21 @@ async def addr_pick_text(m: Message, state: FSMContext):
     """Замість кнопки людина написала адресу заново."""
     await state.set_state(Addr.waiting)
     await addr_text(m, state)
+
+
+# ---------- «нема світла» / «дали світло» звичайним текстом ----------
+
+@router.message(StateFilter(None), F.chat.type == "private", F.from_user.func(lambda x: card.on(x.id)), F.text.func(card.said))
+async def said_text(m: Message):
+    u, what = await db.get_user(m.from_user.id), card.said(m.text)
+    if not u["grp"] and not _no_queue(u):
+        await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(None, _prov(u)))
+        return
+    await db.add_report(u["id"], u["grp"] or "", what, _prov(u))
+    if what == "off":
+        await card.open_self(m.bot, u["id"])
+    elif not await card.said_on(m.bot, u["id"]):
+        await m.answer("💡 Дякую, записав: світло є.", reply_markup=kb.main_menu())
 
 
 # ---------- inline: «@бот Микитинська 14» у будь-якому чаті -> черга будинку з довідника ----------

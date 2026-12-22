@@ -20,6 +20,8 @@ def _list(name):
 CHANNELS = _list("CHANNELS")  # канали-агрегатори: пости -> сповіщення; їх коментарі -> звіти людей
 CHATS = _list("CHATS")  # додаткові чати, де пишуть люди
 ADMIN_IDS = [int(x) for x in _list("ADMIN_IDS") if x.lstrip("-").isdigit()]  # Telegram ID тих, кому доступна /stats
+# Жива картка відключення (card.py): admin — лише ADMIN_IDS (обкатка), all — усім, off — вимкнено
+CARD_MODE = (os.getenv("CARD_MODE") or "admin").strip().lower()
 CROWD_MIN = int(os.getenv("CROWD_MIN") or 3)
 # Аварії / «дали» / оголошення з Telegram-каналів (CHANNELS). Вимкнено: аварії по групі беремо лише з сайту ДТЕК.
 # Графіки з постів каналів (запасне джерело) і повідомлення людей у чатах працюють і без цього.

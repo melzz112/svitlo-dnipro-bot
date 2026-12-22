@@ -269,6 +269,35 @@ def diag_kb(ask: bool):
     return b.as_markup()
 
 
+class CardBtn(CallbackData, prefix="crd"):
+    a: str  # on | more | yes | no | still
+
+
+def card_kb(fresh: bool, more: bool, ask: bool, claim: str, url: str | None, name: str):
+    """Під живою карткою. fresh — щойно відкрита не самою людиною: «у мене є», а не «уже дали»."""
+    b, rows = InlineKeyboardBuilder(), []
+    if ask:
+        b.button(text="💡 Так, у них є", callback_data=CardBtn(a="yes"))
+        b.button(text="🕯 Ні, теж нема", callback_data=CardBtn(a="no"))
+        rows.append(2)
+    if claim:
+        b.button(text="📋 Скопіювати текст заявки", copy_text=CopyTextButton(text=claim))
+        b.button(text=f"🌐 Сайт {name}", url=url)
+        rows += [1, 1]
+    b.button(text="💡 У мене є світло" if fresh else "💡 Уже дали", callback_data=CardBtn(a="on"))
+    b.button(text="Згорнути" if more else "Детальніше", callback_data=CardBtn(a="more"))
+    b.adjust(*rows, 2)
+    return b.as_markup()
+
+
+def card_on_kb():
+    b = InlineKeyboardBuilder()
+    b.button(text="🕯 У мене ще нема", callback_data=CardBtn(a="still"))
+    b.button(text="⚡ Зараз", callback_data=Nav(to="now", arg="new"))
+    b.adjust(1)
+    return b.as_markup()
+
+
 def claim_kb(text: str, url: str, name: str):
     b = InlineKeyboardBuilder()
     b.button(text="📋 Скопіювати текст заявки", copy_text=CopyTextButton(text=text))

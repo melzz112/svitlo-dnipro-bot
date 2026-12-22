@@ -10,6 +10,7 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import BufferedInputFile
 
+import card
 import db
 import directory_refresh
 import health
@@ -248,6 +249,8 @@ async def tick(bot: Bot):
                     left = round((start - t) * 60)
                     day, _, at = key.partition("|")
                     if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{day}:{u['id']}:{prov}:{at}"):
+                        if await card.note_slot(bot, u, start, end):
+                            continue  # уже темно, і картка відкрита — рядок у ній, а не нове повідомлення
                         who = f" у групі {g}" if len(grps) > 1 else ""
                         await _send(bot, u["id"], await _warn_text(u, g, days, start, end, left, who, bool(emergency)),
                                     cat=("warn", "off"))
@@ -363,6 +366,8 @@ async def send_alerts(bot: Bot):
         ahead = await _power_line(prov, [a["grp"]]) if a["kind"] == "on" and prov in db.PROVIDERS and a["grp"] != "*" else ""
         for u in users:
             if _matches(prov, u) and (a["grp"] == "*" or a["grp"] in db.user_groups(u)):
+                if a["grp"] != "*" and a["kind"] in MUTE_DIRS and await card.group_event(bot, u, a["grp"], a["kind"], src):
+                    continue
                 await _send(bot, u["id"], a["text"] + ahead + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
                             cat=("group", a["kind"] if a["kind"] in MUTE_DIRS else None))
                 await asyncio.sleep(0.05)  # ліміт Telegram ~30 повідомлень/с
@@ -440,7 +445,8 @@ async def crowd_check(bot: Bot):
                         head += "\n🟡 Поки не всім — офіційно відключення лише на частині адрес групи"
                     else:
                         head += "\n🟡 Поки не всім" + (f" — офіційно відключення до <b>{o_until}</b>" if o_until else "")
-            elif await status.sensors_say_on(grp, prov) or await status.partial_outage(grp, prov, o_alert, o_slot):
+                part = bool(n_off or official)
+            elif part := (await status.sensors_say_on(grp, prov) or await status.partial_outage(grp, prov, o_alert, o_slot)):
                 # датчики групи бачать світло / на сайті ДТЕК без світла лише частина адрес — не «вся група»
                 head, n = f"🕯 <b>Люди пишуть: {name} {grp} — у частини людей вимкнули світло</b>", n_off
                 if await status.sensors_say_on(grp, prov):
@@ -463,6 +469,8 @@ async def crowd_check(bot: Bot):
             users = users if users is not None else [u for u in await db.users_with_group() if db.wants_push(u)]
             for u in users:
                 if grp in db.user_groups(u) and _prov(u) == prov:
+                    if await card.group_event(bot, u, grp, "partial" if part else new, "crowd"):
+                        continue
                     await _send(bot, u["id"], text, cat=("group", new))
                     await asyncio.sleep(0.05)
             log.info("crowd %s %s -> %s (%d on / %d off)", prov, grp, new, n_on, n_off)
@@ -645,11 +653,13 @@ async def site_check(bot: Bot):
             log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))
 
 
-async def house_push(bot: Bot, uid: int, text: str, mode: str, markup=None):
+async def house_push(bot: Bot, uid: int, text: str, mode: str, markup=None, src: str = "site", event: str | None = None):
     """Будинок людини — одне повідомлення на одне відключення: «нема світла» — нове (зі звуком), «продовжено /
     скорочено» — правимо те саме (тихо, з історією змін), «світло з'явилось» — відповідь на нього (зі звуком),
     а саме повідомлення позначаємо завершеним. mode: off | upd | on | info."""
     key = f"housemsg:{uid}"
+    if mode != "info" and await card.house_event(bot, uid, mode, src, event):
+        return
     if mode == "info":
         await _send(bot, uid, text, urgent=True, cat=("house", None))
     elif mode in ("off", "upd"):
@@ -724,6 +734,8 @@ async def send_incidents(bot: Bot):
                 continue
             if inc.get("street_name") and u.get("street") and u.get("house"):
                 continue  # аварія на чужій адресі: свій будинок сайт ДТЕК перевіряє окремо й пушить особисто
+            if card.on(u["id"]) and await db.kv_get(f"card:{u['id']}"):
+                continue  # картка відкрита: аварія групи — у її «Детальніше»
             # той самий випадок (продовжили / скоротили) — правимо вже надіслане, без нового звуку
             key = f"incmsg:{u['id']}:{inc['operator']}:{inc['group_name']}:{inc['reason']}"
             if not head:
@@ -807,6 +819,8 @@ async def svitlobot_check(bot: Bot):
             if c.grp in db.user_groups(u) and _prov(u) == c.provider:
                 if await db.kv_get(f"house:{u['id']}"):
                     continue  # про свій будинок людина вже знає (близнюк чи сайт ДТЕК) — групою не дублюємо
+                if await card.group_event(bot, u, c.grp, c.state, "sensors"):
+                    continue
                 await _send(bot, u["id"], text, cat=("group", "off" if c.state == svitlobot.OFF else "on"))
                 await asyncio.sleep(0.05)
 
@@ -909,7 +923,7 @@ async def _twin_push(bot: Bot, p, ev: dict, name: str):
     await db.bump("twin_push")
     if p.status == "off":
         await house_push(bot, p.uid, twins.push_text("off", p.street, p.num, name, link.get("agree", 0), p.sched_end), "off",
-                         markup=kb.twin_push_kb(ev["event"], "off"))
+                         markup=kb.twin_push_kb(ev["event"], "off"), src="twin", event=ev["event"])
         await db.kv_set(f"house:{p.uid}", json.dumps(
             {"src": "twin", "channel": p.channel, "event": ev["event"], "start_ts": ev["ts"], "start": "", "end": "",
              "told": "", "ext": 0, "miss": 0, "hist": []}, ensure_ascii=False))
@@ -917,7 +931,7 @@ async def _twin_push(bot: Bot, p, ev: dict, name: str):
         return
     rec = json.loads(await db.kv_get(f"house:{p.uid}") or "null")
     await house_push(bot, p.uid, twins.push_text("on", p.street, p.num, name, link.get("agree", 0)), "on",
-                     markup=kb.twin_push_kb(ev["event"], "on"))
+                     markup=kb.twin_push_kb(ev["event"], "on"), src="twin", event=ev["event"])
     if rec:
         start = rec.get("start_ts") or dtek_site.dt_ts(rec.get("start") or "") or ev["ts"]
         await db.kv_set(f"twin_closed:{p.uid}", json.dumps({"start_ts": int(start), "end_ts": ev["ts"]}))
@@ -956,6 +970,11 @@ async def twin_geo(bot: Bot):
         _twin_geo_next = time.monotonic() + 600
 
 
+async def card_refresh(bot: Bot):
+    """Живі картки відключень (card.py): тихі правки раз на хвилину."""
+    await card.refresh_all(bot)
+
+
 async def honest_step(bot: Bot):
     """Чесний графік (honest.py): запам'ятати слоти, що йдуть, і звірити завершені з датчиками."""
     import honest
@@ -991,7 +1010,7 @@ async def _jobs_loop(bot: Bot, every: int, site_seen: asyncio.Event):
     while True:
         for job in (svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
                     health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo,
-                    honest_step) + (
+                    honest_step, card_refresh) + (
                 (tick,) if n % 4 == 0 else ()):
             if job is emergency_check and not site_seen.is_set():
                 continue  # вікно «Шановні клієнти!» дає перший обхід; YASNO знає лише про всю область — хибний пуш місту
