@@ -7,7 +7,7 @@ import dtek_site
 import notifier
 
 JOBS = ("svitlobot_check", "send_alerts", "send_incidents", "crowd_check", "emergency_check", "morning_digest",
-        "accuracy_check", "twin_history", "twin_geo", "honest_step", "card_refresh", "tick")
+        "accuracy_check", "twin_history", "twin_geo", "honest_step", "district_check", "card_refresh", "tick")
 
 
 class LoopTests(unittest.IsolatedAsyncioTestCase):

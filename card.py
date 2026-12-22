@@ -37,6 +37,7 @@ QUIET_AFTER_ON_SEC = 30 * 60  # «дали» вже сказали: інші д�
 SELF_ON_SEC = 6 * 3600  # людина сама сказала «є» — «дали» по групі їй не новина
 NEW_SEC = 30 * 60
 OVERDUE_CLAIM_SEC = 3600
+DISTRICT_SEC = 15 * 60  # стільки чекаємо, чи «гасне твій район» підтвердиться
 FORGET_SEC, FORGET_DUE_SEC, FORGET_SURE_SEC = 12 * 3600, 3 * 3600, 3 * 86400
 
 _LOCK = asyncio.Lock()  # кнопки й цикл правлять ту саму картку
@@ -148,8 +149,18 @@ async def _neighbours(u: dict, rec: dict, sch: dict, now: float) -> tuple[str, b
 
 
 # ---------- текст ----------
+def _warning(rec: dict) -> bool:
+    """«Гасне твій район», ще не підтверджено: у самої людини світло, може, й є."""
+    return rec["scope"] == "district" and not rec.get("firm")
+
+
 def _title(rec: dict) -> str:
     since = f" з {clock(rec['start'])}"
+    if _warning(rec):
+        return (f"⚡ <b>Схоже, гасне твій район</b>\n{rec['n']} {'датчики' if rec['n'] < 5 else 'датчиків'} поруч "
+                "вимкнулися за 2 хвилини, не за графіком")
+    if rec["scope"] == "district":
+        return f"🕯 <b>Схоже, у твоєму районі немає світла{since}</b>"
     if rec["scope"] == "house":
         return f"🕯 <b>{'Схоже, у' if rec['src'] == 'twin' else 'У'} твоєму будинку немає світла{since}</b>"
     if rec["scope"] == "group" and not rec.get("me"):
@@ -159,6 +170,8 @@ def _title(rec: dict) -> str:
 
 def _advice(u: dict, rec: dict, code: str, now: float, lit: bool) -> tuple[str, bool, bool]:
     """(що робити, питати про під'їзд, дати текст заявки)."""
+    if _warning(rec):
+        return "👉 Світло може зникнути й у тебе. Стежу, скажу, якщо підтвердиться", False, False
     who = db.PROVIDER_NAME[_prov(u)]
     late = bool(rec.get("eta")) and now - rec["eta"][1] > OVERDUE_CLAIM_SEC
     if code == "emergency":
@@ -193,11 +206,12 @@ async def _build(u: dict, rec: dict, recheck: bool = False) -> tuple[str, object
     if eta or d.code == "emergency":  # під час екстрених старої обіцянки не тримаємо
         rec["eta"] = eta
     near, lit = await _neighbours(u, rec, sch, now)
-    lines = [_title(rec), _eta_line(rec, d.code, now, rec["scope"] == "house" or view is not None)]
+    warning = _warning(rec)
+    lines = [_title(rec)] if warning else [_title(rec), _eta_line(rec, d.code, now, rec["scope"] == "house" or view is not None)]
     if (nxt := rec.get("next")) and nxt[0] > now:
         lines.append(f"🗓 О {clock(nxt[0])} почнеться відключення за графіком: темно до <b>{clock(nxt[1])}</b>")
     more, ask, claim = bool(rec.get("more")), False, False
-    if more or lit:  # «у сусідів є» видно й у короткому: інакше людина з вибитим автоматом чекатиме дарма
+    if more or (lit and not warning):  # «у сусідів є» видно й у короткому: інакше людина з вибитим автоматом чекатиме дарма
         lines.append(near)
     if more:
         tip, ask, claim = _advice(u, rec, d.code, now, lit)
@@ -295,18 +309,20 @@ async def _show(bot, u: dict, rec: dict, repost: bool = False, recheck: bool = F
 
 
 async def _open(bot, u: dict, scope: str, src: str, grp: str | None = None, start: float | None = None,
-                event: str | None = None, me: bool = False, mid: int | None = None):
+                event: str | None = None, me: bool = False, mid: int | None = None, **extra):
     now = int(time.time())
     rec = await _get(u["id"])
     if rec:  # уже знає — уточнюємо тихо; сама написала — картку вниз чату
         if scope == "house":
             rec.update(scope="house", src=src, event=event or rec.get("event"))
             rec["start"] = min(rec["start"], int(start or now))
+        elif rec["scope"] == "district":  # група чи сама людина підтвердила
+            rec.update(scope=scope, src=src)
         if me:
             await _take(bot, u["id"], rec, mid)
         await _show(bot, u, rec, recheck=me)
         return
-    rec = {"scope": scope, "src": src, "grp": grp or u.get("grp"), "start": int(start or now), "event": event}
+    rec = {"scope": scope, "src": src, "grp": grp or u.get("grp"), "start": int(start or now), "event": event, **extra}
     if me:
         await _take(bot, u["id"], rec, mid)
     body, markup = await _build(u, rec, recheck=me)
@@ -318,7 +334,7 @@ async def _open(bot, u: dict, scope: str, src: str, grp: str | None = None, star
 
 
 SRC_ON = {"site": ("Світло мало з'явитися", "сайт ДТЕК"), "twin": ("Схоже, світло дали", "датчик-близнюк"),
-          "sensors": ("Схоже, світло дали", "датчики твоєї групи"), "crowd": ("Схоже, світло дали", "люди в чатах"),
+          "sensors": ("Схоже, світло дали", "датчики твоєї групи"), "crowd": ("Схоже, світло дали", "люди в чатах"), "near": ("Схоже, світло дали", "датчики поруч"),
           "channel": ("Схоже, світло дали", "Telegram-канали"), "dteksite": ("Світло мало з'явитися", "сайт ДТЕК")}
 
 
@@ -361,12 +377,15 @@ async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
         if what == "partial":
             return bool(rec)
         if what == "off":
-            if rec is None and not await _said_on_lately(uid, QUIET_AFTER_ON_SEC) and not await _old_way(uid):
+            if rec["scope"] == "district" if rec else (
+                    not await _said_on_lately(uid, QUIET_AFTER_ON_SEC) and not await _old_way(uid)):
                 await _open(bot, u, "group", src, grp)
             return True
         if rec is None:
             return time.time() - (await _done(uid)).get("ts", 0) < QUIET_AFTER_ON_SEC or await _said_on_lately(uid, SELF_ON_SEC)
-        if rec["scope"] != "house":  # у будинку людини відключення своє — його закриє будинок
+        if rec["scope"] == "district":  # район вирішують датчики поруч, а не вся група
+            await _district_step(bot, u, rec)
+        elif rec["scope"] != "house":  # у будинку людини відключення своє — його закриє будинок
             await _close(bot, u, rec, src)
         return True
 
@@ -392,13 +411,54 @@ async def house_event(bot, uid: int, mode: str, src: str, event: str | None = No
         return True
 
 
+async def district_event(bot, u: dict, grp: str, n: int, ts: float) -> bool:
+    """«Гасне твій район» (district.py): відкрити картку-попередження. True — людина її отримала."""
+    uid = u["id"]
+    if not on(uid):
+        return False
+    async with _LOCK:
+        if await _get(uid) or await _old_way(uid) or await _said_on_lately(uid, QUIET_AFTER_ON_SEC):
+            return False
+        await _open(bot, u, "district", "near", grp, ts, n=n)
+        return bool(await _get(uid))
+
+
+async def _hush(bot, uid: int, rec: dict, text: str):
+    """Попередження не справдилось: тихо закриваємо; card_done не пишемо — справжнє «погасло» має дзвонити."""
+    await _put(uid, None)
+    await _edit(bot, uid, rec, text, kb.card_on_kb())
+
+
+async def _district_step(bot, u: dict, rec: dict) -> bool:
+    """Район підтвердився, обійшлося чи світло вернулось. True — картку закрито."""
+    import district
+
+    n_on, n_off = await district.near_counts(u, time.time())
+    if rec.get("firm"):
+        if n_on > n_off:
+            await _close(bot, u, rec, "near")
+            return True
+    elif n_on and not n_off or time.time() - rec["start"] >= DISTRICT_SEC:
+        if n_off < 2 or n_off < n_on:
+            await _hush(bot, u["id"], rec, "✅ <b>Схоже, у тебе обійшлося</b>\nУ більшості датчиків поруч світло є")
+            return True
+        rec["firm"] = True
+    return False
+
+
+async def known_dark(uid: int) -> bool:
+    """Картка вже каже «світла немає» (попередження про район — ще ні)."""
+    rec = await _get(uid) if on(uid) else None
+    return bool(rec and not _warning(rec))
+
+
 async def note_slot(bot, u: dict, start: float, end: float) -> bool:
     """Нагадування «скоро вимкнуть», коли картка вже відкрита: рядок у картці. True — окремо не шлемо."""
     if not on(u["id"]):
         return False
     async with _LOCK:
         rec = await _get(u["id"])
-        if not rec:
+        if not rec or _warning(rec):
             return False
         rec["next"] = [h_ts(start), h_ts(end)]
         await _show(bot, u, rec)
@@ -418,6 +478,9 @@ async def said_on(bot, uid: int) -> bool:
         rec = await _get(uid)
         if not rec:
             return False
+        if _warning(rec):
+            await _hush(bot, uid, rec, "✅ <b>Добре, світло в тебе є</b>\nЯкщо зникне, скажу")
+            return True
         await _close(bot, await db.get_user(uid), rec, "self")
     if rec.get("event") and time.time() - rec["start"] < NEW_SEC:
         await twins.answer(uid, rec["event"], "has", time.time())
@@ -460,10 +523,15 @@ async def _refresh(bot, uid: int):
     if rec["scope"] == "house" and not await db.kv_get(f"house:{uid}"):
         rec["scope"] = "self" if rec.get("me") else "group"  # будинок більше не стежимо як «без світла» — далі за групою
     view = await status.sensors_view(rec["grp"], _prov(u)) if rec.get("grp") else None
-    if rec["scope"] != "house" and view == "on" and rec.get("seen_off"):
+    if rec["scope"] == "district":
+        if view == "off":
+            rec.update(scope="group", src="sensors")
+        elif await _district_step(bot, u, rec):
+            return
+    elif rec["scope"] != "house" and view == "on" and rec.get("seen_off"):
         await _close(bot, u, rec, "sensors")
         return
-    sure = rec["scope"] == "house" or view == "off"
+    sure = rec["scope"] in ("house", "district") or view == "off"
     limit = rec["start"] + (FORGET_SURE_SEC if sure else FORGET_SEC)
     if rec.get("eta") and not sure:
         limit = max(limit, rec["eta"][1] + FORGET_DUE_SEC)

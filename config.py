@@ -22,6 +22,7 @@ CHATS = _list("CHATS")  # додаткові чати, де пишуть люд�
 ADMIN_IDS = [int(x) for x in _list("ADMIN_IDS") if x.lstrip("-").isdigit()]  # Telegram ID тих, кому доступна /stats
 # Жива картка відключення (card.py): admin — лише ADMIN_IDS (обкатка), all — усім, off — вимкнено
 CARD_MODE = (os.getenv("CARD_MODE") or "admin").strip().lower()
+DISTRICT_ENABLED = (os.getenv("DISTRICT_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # «гасне твій район» (district.py)
 CROWD_MIN = int(os.getenv("CROWD_MIN") or 3)
 # Аварії / «дали» / оголошення з Telegram-каналів (CHANNELS). Вимкнено: аварії по групі беремо лише з сайту ДТЕК.
 # Графіки з постів каналів (запасне джерело) і повідомлення людей у чатах працюють і без цього.

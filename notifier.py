@@ -734,7 +734,7 @@ async def send_incidents(bot: Bot):
                 continue
             if inc.get("street_name") and u.get("street") and u.get("house"):
                 continue  # аварія на чужій адресі: свій будинок сайт ДТЕК перевіряє окремо й пушить особисто
-            if card.on(u["id"]) and await db.kv_get(f"card:{u['id']}"):
+            if await card.known_dark(u["id"]):
                 continue  # картка відкрита: аварія групи — у ній за кнопкою
             # той самий випадок (продовжили / скоротили) — правимо вже надіслане, без нового звуку
             key = f"incmsg:{u['id']}:{inc['operator']}:{inc['group_name']}:{inc['reason']}"
@@ -975,6 +975,13 @@ async def card_refresh(bot: Bot):
     await card.refresh_all(bot)
 
 
+async def district_check(bot: Bot):
+    """«Схоже, гасне твій район» (district.py)."""
+    import district
+
+    await district.check(bot)
+
+
 async def honest_step(bot: Bot):
     """Чесний графік (honest.py): запам'ятати слоти, що йдуть, і звірити завершені з датчиками."""
     import honest
@@ -1010,7 +1017,7 @@ async def _jobs_loop(bot: Bot, every: int, site_seen: asyncio.Event):
     while True:
         for job in (svitlobot_check, send_alerts, send_incidents, crowd_check, emergency_check,
                     health.check, morning_digest, accuracy_check, twin_check, twin_history, twin_geo,
-                    honest_step, card_refresh) + (
+                    honest_step, district_check, card_refresh) + (
                 (tick,) if n % 4 == 0 else ()):
             if job is emergency_check and not site_seen.is_set():
                 continue  # вікно «Шановні клієнти!» дає перший обхід; YASNO знає лише про всю область — хибний пуш місту
