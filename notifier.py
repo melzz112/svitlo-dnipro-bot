@@ -735,7 +735,7 @@ async def send_incidents(bot: Bot):
             if inc.get("street_name") and u.get("street") and u.get("house"):
                 continue  # аварія на чужій адресі: свій будинок сайт ДТЕК перевіряє окремо й пушить особисто
             if card.on(u["id"]) and await db.kv_get(f"card:{u['id']}"):
-                continue  # картка відкрита: аварія групи — у її «Детальніше»
+                continue  # картка відкрита: аварія групи — у ній за кнопкою
             # той самий випадок (продовжили / скоротили) — правимо вже надіслане, без нового звуку
             key = f"incmsg:{u['id']}:{inc['operator']}:{inc['group_name']}:{inc['reason']}"
             if not head:

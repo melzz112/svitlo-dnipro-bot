@@ -9,7 +9,7 @@ import logging
 import httpx
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineQuery, InputMediaPhoto, Message,
@@ -499,8 +499,11 @@ async def report(cb: CallbackQuery, callback_data: kb.Report):
     crowd = _crowd_line(await db.report_stats(u["grp"], provider=_prov(u))) if u["grp"] else ""
     if card.on(u["id"]):
         if callback_data.status == "off":
-            await edit(cb, "🕯 Записав. Стежу за твоїм світлом у картці нижче ⬇️", kb.report_kb())
-            await card.open_self(cb.bot, u["id"])
+            await card.open_self(cb.bot, u["id"], None if _has_photo(cb) else cb.message.message_id)
+            try:
+                await cb.answer("🕯 Записав. Стежу за твоїм світлом")
+            except Exception:  # збирали картку довго — Telegram уже не чекає
+                pass
             return
         await card.said_on(cb.bot, u["id"])
     if callback_data.status == "off":  # «у всіх є, а в мене нема» — пояснюємо, чому
@@ -521,7 +524,7 @@ async def card_button(cb: CallbackQuery, callback_data: kb.CardBtn):
         await card.said_on(cb.bot, uid)
     elif a == "still":
         await db.add_report(uid, u["grp"] or "", "off", _prov(u))
-        await card.still_dark(cb.bot, uid)
+        await card.still_dark(cb.bot, uid, cb.message.message_id)
     elif a == "more":
         await card.toggle_more(cb.bot, uid)
     elif a in ("yes", "no"):
@@ -1069,21 +1072,6 @@ async def addr_pick_text(m: Message, state: FSMContext):
     """Замість кнопки людина написала адресу заново."""
     await state.set_state(Addr.waiting)
     await addr_text(m, state)
-
-
-# ---------- «нема світла» / «дали світло» звичайним текстом ----------
-
-@router.message(StateFilter(None), F.chat.type == "private", F.from_user.func(lambda x: card.on(x.id)), F.text.func(card.said))
-async def said_text(m: Message):
-    u, what = await db.get_user(m.from_user.id), card.said(m.text)
-    if not u["grp"] and not _no_queue(u):
-        await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(None, _prov(u)))
-        return
-    await db.add_report(u["id"], u["grp"] or "", what, _prov(u))
-    if what == "off":
-        await card.open_self(m.bot, u["id"])
-    elif not await card.said_on(m.bot, u["id"]):
-        await m.answer("💡 Дякую, записав: світло є.", reply_markup=kb.main_menu())
 
 
 # ---------- inline: «@бот Микитинська 14» у будь-якому чаті -> черга будинку з довідника ----------

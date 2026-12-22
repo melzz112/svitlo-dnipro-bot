@@ -2,7 +2,8 @@
 
 Пуші (будинок, близнюк, датчики групи, чати, канали) лише кажуть картці «погасло» / «дали». Що написати — картка щоразу
 рахує з фактів: причина й «чи лише в мене» — diagnose.py, строк — сайт ДТЕК з поправкою (insights), чесне вікно (honest),
-графік. Правки тихі; звук — «погасло», «дали» і зсув строку від години. Відкрита картка — kv card:{uid},
+графік. У пуші — лише «погасло» і строк;
+причина, сусіди й що робити — в тому ж повідомленні за кнопкою «Чому нема світла?». Правки тихі; звук — «погасло», «дали» і зсув строку від години. Відкрита картка — kv card:{uid},
 закрита — card_done:{uid} (щоб друге «дали» не дзвонило і щоб «у мене ще нема» продовжило ту саму).
 CARD_MODE: admin — лише ADMIN_IDS (обкатка), all — усі, off — нікому.
 """
@@ -10,7 +11,6 @@ import asyncio
 import json
 import logging
 import math
-import re
 import time
 from datetime import datetime, timedelta
 
@@ -45,24 +45,6 @@ _checked: dict[int, float] = {}
 
 def on(uid: int) -> bool:
     return CARD_MODE == "all" or (CARD_MODE == "admin" and uid in ADMIN_IDS)
-
-
-# ---------- «нема світла» звичайним текстом ----------
-_LIGHT = r"(?:світл\w*|свет\w*|електрик\w*|електроенергі\w*|электричеств\w*)"
-_OFF = r"(?:нема|немає|нет|нету|зникл\w+|зник|пропал\w*|вимкнули|виключили|вирубили|вырубили|выключили|отключили|відключили|погасл\w*|не дали)"
-_ON = r"(?:дали|є|есть|з'явил\w+|зʼявил\w+|з’явил\w+|появил\w+|увімкнули|ввімкнули|включили)"
-_OFF_RE = re.compile(rf"(?<!\w){_OFF}(?!\w)(?:\s+\w+)?\s+{_LIGHT}|(?<!\w){_LIGHT}(?:\s+\w+)?\s+{_OFF}(?!\w)|(?<!\w)без\s+{_LIGHT}")
-_ON_RE = re.compile(rf"(?<!\w){_ON}\s+{_LIGHT}|(?<!\w){_LIGHT}(?:\s+\w+)?\s+{_ON}(?!\w)")
-
-
-def said(text: str | None) -> str | None:
-    """«нема світла» -> off, «дали світло» -> on. Питання «коли…» і довгі тексти — None."""
-    t = (text or "").lower().strip()
-    if not t or len(t) > 80 or re.search(r"(?<!\w)(?:коли|когда)(?!\w)", t):
-        return None
-    if _OFF_RE.search(t):
-        return "off"
-    return "on" if "?" not in t and _ON_RE.search(t) else None
 
 
 # ---------- час ----------
@@ -191,7 +173,7 @@ def _advice(u: dict, rec: dict, code: str, now: float, lit: bool) -> tuple[str, 
         return f"👉 {who} уже бачить відключення на твоїй вулиці, зачекай", False, False
     if code == "late":
         return "👉 Вмикають не всіх одразу, зачекай ще трохи", False, False
-    if rec.get("me") and code in ("local", "unknown"):
+    if (rec.get("me") or lit) and code in ("local", "unknown"):
         return "👉 <b>Глянь: у під'їзді чи в сусідів світло є?</b>", True, False
     if now - rec["start"] > OVERDUE_CLAIM_SEC and not lit:
         return "👉 Офіційної причини досі немає. Варто подати заявку", False, True
@@ -214,27 +196,32 @@ async def _build(u: dict, rec: dict, recheck: bool = False) -> tuple[str, object
     lines = [_title(rec), _eta_line(rec, d.code, now, rec["scope"] == "house" or view is not None)]
     if (nxt := rec.get("next")) and nxt[0] > now:
         lines.append(f"🗓 О {clock(nxt[0])} почнеться відключення за графіком: темно до <b>{clock(nxt[1])}</b>")
-    lines.append(near)
-    tip, ask, claim = _advice(u, rec, d.code, now, lit)
-    if rec.get("me") and rec.get("stairs") and ask:
-        flat = rec["stairs"] == "yes"
-        lines.append("\n" + (diagnose.FLAT_TEXT if flat else diagnose.house_text(u)))
-        ask, claim = False, not flat
-    else:
-        lines.append(tip)
-    if rec.get("more"):
-        lines.append("\n" + d.text.partition("\n\n⏳ Питаю")[0])  # кнопки «Перевірити ще раз» тут немає: картка оновиться сама
-        for g in db.user_groups(u):
+    more, ask, claim = bool(rec.get("more")), False, False
+    if more or lit:  # «у сусідів є» видно й у короткому: інакше людина з вибитим автоматом чекатиме дарма
+        lines.append(near)
+    if more:
+        tip, ask, claim = _advice(u, rec, d.code, now, lit)
+        if not d.ask:  # інакше причини немає, а питання про під'їзд уже в tip
+            lines.append("\n" + d.text.partition("\n\n⏳ Питаю")[0])  # кнопки «Перевірити ще раз» тут немає: картка оновиться сама
+        for g in db.user_groups(u) if not d.ask else ():
             incs = await db.active_incidents(prov, g, int(now))
             lines += [status.incident_line(i, datetime.now(TZ)) for i in incs[:2]]
         lines += [f"🔄 {x}" for x in rec.get("hist", [])[-5:]]
+        if rec.get("stairs") and ask:
+            flat = rec["stairs"] == "yes"
+            lines.append("\n" + (diagnose.FLAT_TEXT if flat else diagnose.house_text(u)))
+            ask, claim = False, not flat
+        else:
+            lines.append(f"\n{tip}")
+        if d.code == "unknown" and not (u.get("street") and u.get("house")):
+            lines.append("🏠 Вкажи адресу в налаштуваннях — тоді перевірю саме твій будинок")
     fresh = not rec.get("me") and now - rec["start"] < NEW_SEC
     url = None
     if claim:
         import cek_site
 
         url = cek_site.CEK_URL if prov == "cek" else dtek_site.PAGE_URL
-    return "\n".join(lines), kb.card_kb(fresh, bool(rec.get("more")), ask, diagnose.claim(u) if claim else "", url,
+    return "\n".join(lines), kb.card_kb(fresh, more, ask, diagnose.claim(u) if claim else "", url,
                                         db.PROVIDER_NAME[prov])
 
 
@@ -254,13 +241,25 @@ async def _post(bot, uid: int, rec: dict, body: str, markup) -> bool:
     mid = getattr(msg, "message_id", None)
     if not isinstance(mid, int):
         return False
-    if old := rec.get("id"):
-        try:
-            await bot.delete_message(uid, old)
-        except Exception as e:  # давня чи вже видалена — не біда
-            log.debug("картка %s: стару не прибрано: %r", uid, e)
+    await _drop(bot, uid, rec.get("id"))
     rec.update(id=mid, body=body, fails=0)
     return True
+
+
+async def _drop(bot, uid: int, mid: int | None):
+    if mid:
+        try:
+            await bot.delete_message(uid, mid)
+        except Exception as e:  # давня чи вже видалена — не біда
+            log.debug("картка %s: стару не прибрано: %r", uid, e)
+
+
+async def _take(bot, uid: int, rec: dict, mid: int | None):
+    """Людина натиснула кнопку: картка — у тому самому повідомленні, розгорнута, без звуку."""
+    rec.update(me=True, more=True)
+    if mid and mid != rec.get("id"):
+        await _drop(bot, uid, rec.get("id"))
+        rec.update(id=mid, body=None, fails=0)
 
 
 async def _edit(bot, uid: int, rec: dict, body: str, markup):
@@ -296,20 +295,25 @@ async def _show(bot, u: dict, rec: dict, repost: bool = False, recheck: bool = F
 
 
 async def _open(bot, u: dict, scope: str, src: str, grp: str | None = None, start: float | None = None,
-                event: str | None = None, me: bool = False, recheck: bool = False):
+                event: str | None = None, me: bool = False, mid: int | None = None):
     now = int(time.time())
     rec = await _get(u["id"])
     if rec:  # уже знає — уточнюємо тихо; сама написала — картку вниз чату
         if scope == "house":
             rec.update(scope="house", src=src, event=event or rec.get("event"))
             rec["start"] = min(rec["start"], int(start or now))
-        rec["me"] = rec.get("me") or me
-        await _show(bot, u, rec, repost=me, recheck=recheck)
+        if me:
+            await _take(bot, u["id"], rec, mid)
+        await _show(bot, u, rec, recheck=me)
         return
-    rec = {"scope": scope, "src": src, "grp": grp or u.get("grp"), "start": int(start or now), "event": event, "me": me}
-    body, markup = await _build(u, rec, recheck)
+    rec = {"scope": scope, "src": src, "grp": grp or u.get("grp"), "start": int(start or now), "event": event}
+    if me:
+        await _take(bot, u["id"], rec, mid)
+    body, markup = await _build(u, rec, recheck=me)
     rec["told"] = rec["eta"][1] if rec.get("eta") else None
-    if await _post(bot, u["id"], rec, body, markup):
+    if mid:
+        await _edit(bot, u["id"], rec, body, markup)
+    if rec.get("body") == body or await _post(bot, u["id"], rec, body, markup):  # не вдалось правити — новим
         await _put(u["id"], rec)
 
 
@@ -342,6 +346,11 @@ async def _said_on_lately(uid: int, sec: int) -> bool:
     return d.get("by") == "self" and time.time() - d["ts"] < sec
 
 
+async def _old_way(uid: int) -> bool:
+    """Про це відключення будинку вже є повідомлення старого виду (до ввімкнення картки) — доживає по-старому."""
+    return bool(await db.kv_get(f"house:{uid}") and await db.kv_get(f"housemsg:{uid}"))
+
+
 async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
     """Група: off | on | partial (частина групи, «почали вмикати»). True — подію взяла картка, окремий пуш не потрібен."""
     uid = u["id"]
@@ -352,7 +361,7 @@ async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
         if what == "partial":
             return bool(rec)
         if what == "off":
-            if rec is None and not await _said_on_lately(uid, QUIET_AFTER_ON_SEC):
+            if rec is None and not await _said_on_lately(uid, QUIET_AFTER_ON_SEC) and not await _old_way(uid):
                 await _open(bot, u, "group", src, grp)
             return True
         if rec is None:
@@ -375,6 +384,8 @@ async def house_event(bot, uid: int, mode: str, src: str, event: str | None = No
             return time.time() - (await _done(uid)).get("ts", 0) < QUIET_AFTER_ON_SEC or await _said_on_lately(uid, SELF_ON_SEC)
         if rec is None and await _said_on_lately(uid, SELF_ON_SEC if mode == "upd" else QUIET_AFTER_ON_SEC):
             return True
+        if rec is None and mode == "upd" and await _old_way(uid):
+            return False
         house = json.loads(await db.kv_get(f"house:{uid}") or "null") or {}
         start = int(event.rpartition(":")[2]) if event else dtek_site.dt_ts(house.get("start") or "")
         await _open(bot, u, "house", src, start=start, event=event)
@@ -395,9 +406,10 @@ async def note_slot(bot, u: dict, start: float, end: float) -> bool:
 
 
 # ---------- людина ----------
-async def open_self(bot, uid: int):
+async def open_self(bot, uid: int, mid: int | None = None):
+    """Кнопка «Нема світла» (mid — повідомлення з нею): воно й стає карткою."""
     async with _LOCK:
-        await _open(bot, await db.get_user(uid), "self", "self", me=True, recheck=True)
+        await _open(bot, await db.get_user(uid), "self", "self", me=True, mid=mid)
 
 
 async def said_on(bot, uid: int) -> bool:
@@ -412,26 +424,27 @@ async def said_on(bot, uid: int) -> bool:
     return True
 
 
-async def still_dark(bot, uid: int):
+async def still_dark(bot, uid: int, mid: int | None = None):
     """«У мене ще нема» під «дали»: та сама картка з тим самим початком."""
     async with _LOCK:
         d = await _done(uid)
         old = (d.get("rec") or {}) if time.time() - d.get("ts", 0) < SELF_ON_SEC else {}
         await db.kv_set(f"card_done:{uid}", "")
-        await _open(bot, await db.get_user(uid), "self", "self", old.get("grp"), old.get("start"), me=True, recheck=True)
+        await _open(bot, await db.get_user(uid), "self", "self", old.get("grp"), old.get("start"), me=True, mid=mid)
     if d.get("by") == "twin" and old.get("event"):
         await twins.answer(uid, old["event"], "none", time.time())
 
 
-async def _change(bot, uid: int, **kw):
+async def _change(bot, uid: int, recheck: bool = False, **kw):
     async with _LOCK:
         if rec := await _get(uid):
             rec.update({k: v(rec) if callable(v) else v for k, v in kw.items()})
-            await _show(bot, await db.get_user(uid), rec)
+            await _show(bot, await db.get_user(uid), rec, recheck=recheck and bool(rec.get("more")))
 
 
 async def toggle_more(bot, uid: int):
-    await _change(bot, uid, more=lambda r: not r.get("more"))
+    """«Чому нема світла?» / «Згорнути»."""
+    await _change(bot, uid, recheck=True, more=lambda r: not r.get("more"))
 
 
 async def stairs(bot, uid: int, v: str):
@@ -457,7 +470,7 @@ async def _refresh(bot, uid: int):
     if now > limit:
         await _put(uid, None)
         await _edit(bot, uid, rec, f"⌛ <b>Світла не було з {clock(rec['start'])}</b>\nНовин давно немає, тож більше не "
-                                   "стежу. Якщо світла досі нема, просто напиши «нема світла».", kb.main_menu())
+                                   "стежу. Якщо світла досі нема, натисни в меню «🙋 У мене є / нема світла».", kb.main_menu())
         return
     await _show(bot, u, rec)
 

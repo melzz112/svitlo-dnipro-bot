@@ -39,12 +39,19 @@ class CardCase(Case):
         e = self.bot.edit_message_text.await_args_list
         return e[-1].args[0] if e else self.sent()[-1]
 
+    def shown_edit(self):
+        return self.bot.edit_message_text.await_args_list[-1].args[0]
+
     async def refresh(self):
         card._checked.clear()
         await card.refresh_all(self.bot)
 
     async def rec(self):
         return json.loads(await db.kv_get("card:1") or "null")
+
+    async def more(self):
+        await card.toggle_more(self.bot, 1)
+        return self.shown()
 
     async def patch_rec(self, **kw):
         await db.kv_set("card:1", json.dumps({**await self.rec(), **kw}))
@@ -83,6 +90,7 @@ class OneMessageTests(CardCase):
     async def test_change_is_a_silent_edit(self):
         await self.group_sensors(1, 10)
         await self.off()
+        self.assertIn("10 із 11", await self.more())
         await self.group_sensors(3, 8)
         await self.refresh()
         self.assertEqual(len(self.sent()), 1)
@@ -111,6 +119,8 @@ class TextTests(CardCase):
         t = self.shown()
         self.assertIn("немає світла", t)
         self.assertIn(card.clock(card.h_ts(self.t + 2)), t)
+        self.assertNotIn("датчиків", t)  # у пуші лише головне, решта — під кнопкою
+        t = await self.more()
         self.assertIn("Не лише в тебе: 10 із 11", t)
         self.assertIn("це за графіком", t)
 
@@ -132,10 +142,10 @@ class TextTests(CardCase):
         t = self.shown()
         self.assertIn("У твоєму будинку", t)
         self.assertIn(at(90)[:5], t)
-        self.assertIn("ДТЕК уже знає", t)
         self.assertNotIn("варійн", t)
-        await card.toggle_more(self.bot, 1)
-        self.assertIn("варійн", self.shown())
+        t = await self.more()
+        self.assertIn("ДТЕК уже знає", t)
+        self.assertIn("варійн", t)
         await card.toggle_more(self.bot, 1)
         self.assertNotIn("варійн", self.shown())
 
@@ -202,11 +212,27 @@ class SoundTests(CardCase):
         self.assertEqual(len(self.sent()), 2)
 
 
+class RolloutTests(CardCase):
+    async def test_outage_already_announced_the_old_way_does_not_ring_again(self):
+        await db.kv_set("house:1", json.dumps({"start": at(-60), "end": at(90)}))
+        await db.kv_set("housemsg:1", json.dumps({"id": 7, "ts": int(time.time()), "text": "стара"}))
+        await notifier.house_push(self.bot, 1, "продовжено", "upd")
+        self.assertTrue(await self.off("crowd"))
+        self.assertEqual(self.sent(), [])
+        self.assertEqual(self.shown_edit(), "продовжено")
+        await notifier.house_push(self.bot, 1, "дали", "on")
+        self.assertEqual(len(self.sent()), 1)
+        await db.kv_set("house:1", "")
+        await self.off()  # наступне відключення — уже карткою
+        self.assertIsNotNone(await self.rec())
+
+
 class SelfTests(CardCase):
     async def test_neighbours_have_light_stairs_flat(self):
         await self.sensor("on")
         await self.group_sensors(10, 1)
-        await card.open_self(self.bot, 1)
+        await card.open_self(self.bot, 1, 55)
+        self.assertEqual(self.sent(), [])  # картка — у натиснутому повідомленні, без пуша
         self.assertIn("У сусідів світло", self.shown())
         self.assertIn("під'їзді", self.shown())
         await self.refresh()
@@ -216,11 +242,19 @@ class SelfTests(CardCase):
         await card.stairs(self.bot, 1, "no")
         self.assertIn("заявк", self.shown())
 
-    async def test_open_twice_moves_card_down(self):
-        await card.open_self(self.bot, 1)
-        await card.open_self(self.bot, 1)
-        self.assertEqual(len(self.sent()), 2)
-        self.bot.delete_message.assert_awaited_once()
+    async def test_button_after_push_moves_the_card_without_sound(self):
+        await self.off()
+        await card.open_self(self.bot, 1, 55)
+        self.assertEqual(len(self.sent()), 1)
+        self.bot.delete_message.assert_awaited_once_with(1, 100)
+        self.assertEqual((await self.rec())["id"], 55)
+
+    async def test_neighbours_light_is_visible_in_the_short_push(self):
+        await self.off("crowd")
+        self.assertNotIn("У сусідів", self.shown())
+        await self.group_sensors(10, 1)
+        await self.refresh()
+        self.assertIn("У сусідів світло є", self.shown())
 
     async def test_said_on_closes_quietly_and_silences_the_group(self):
         await self.off()
@@ -235,7 +269,8 @@ class SelfTests(CardCase):
         start = int(time.time()) - 7200
         await self.patch_rec(start=start)
         await self.on()
-        await card.still_dark(self.bot, 1)
+        await card.still_dark(self.bot, 1, 101)
+        self.assertEqual(len(self.sent()), 2)  # погасло + дали; картка — на місці «дали»
         self.assertEqual((await self.rec())["start"], start)
 
     async def test_forgotten_card_expires(self):
@@ -249,6 +284,8 @@ class SelfTests(CardCase):
     async def test_deleted_message_does_not_break_updates(self):
         await self.group_sensors(1, 10)
         await self.off()
+        await self.more()
+        self.bot.edit_message_text.reset_mock()
         self.bot.edit_message_text.side_effect = TelegramBadRequest(method=None, message="message to edit not found")
         for n in (9, 8, 7, 6, 5):
             await self.group_sensors(1, n)
@@ -294,29 +331,13 @@ class RoutingTests(CardCase):
         self.assertEqual(len(self.sent()), 1)
         self.assertIn(f"темно до <b>{card.clock(card.h_ts(self.t + 3))}", self.shown())
 
-    async def test_plain_text(self):
-        for text, want in (("нема світла", "off"), ("Світла немає!", "off"), ("світло зникло", "off"), ("нет света", "off"),
-                           ("у нас вимкнули світло", "off"), ("чому нема світла?", "off"), ("без світла", "off"),
-                           ("дали світло", "on"), ("свет дали", "on"), ("світло є", "on"),
-                           ("коли дадуть світло?", None), ("привіт", None), ("Яворницького 3", None),
-                           ("дякую, все працює", None), ("нема світла " * 20, None)):
-            self.assertEqual(card.said(text), want, text)
-
-    async def test_text_opens_and_closes_card(self):
-        def msg(text):
-            return SimpleNamespace(from_user=SimpleNamespace(id=1), text=text, answer=AsyncMock(), bot=self.bot)
-
-        await handlers.said_text(msg("нема світла"))
-        self.assertIsNotNone(await self.rec())
-        self.assertEqual((await db.own_report(1, 60))[0], "off")
-        await handlers.said_text(msg("дали світло"))
-        self.assertIsNone(await self.rec())
-        self.assertEqual((await db.own_report(1, 60))[0], "on")
-
     async def test_report_button_opens_card(self):
-        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=AsyncMock(), bot=self.bot)
+        cb = SimpleNamespace(from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=AsyncMock(message_id=55),
+                             bot=self.bot)
         await handlers.report(cb, kb.Report(status="off"))
-        self.assertIsNotNone(await self.rec())
+        self.assertEqual((await self.rec())["id"], 55)
+        self.assertEqual(self.sent(), [])
+        self.assertEqual((await db.own_report(1, 60))[0], "off")
         await handlers.card_button(cb, kb.CardBtn(a="on"))
         self.assertIsNone(await self.rec())
 

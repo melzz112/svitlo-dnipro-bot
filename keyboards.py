@@ -285,8 +285,11 @@ def card_kb(fresh: bool, more: bool, ask: bool, claim: str, url: str | None, nam
         b.button(text=f"🌐 Сайт {name}", url=url)
         rows += [1, 1]
     b.button(text="💡 У мене є світло" if fresh else "💡 Уже дали", callback_data=CardBtn(a="on"))
-    b.button(text="Згорнути" if more else "Детальніше", callback_data=CardBtn(a="more"))
-    b.adjust(*rows, 2)
+    b.button(text="Згорнути" if more else "Чому нема світла?", callback_data=CardBtn(a="more"))
+    rows.append(2 if more else 1)
+    if more:
+        b.button(text="⚡ Зараз", callback_data=Nav(to="now", arg="new"))
+    b.adjust(*rows, 1)
     return b.as_markup()
 
 
