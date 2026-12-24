@@ -55,7 +55,7 @@ def _quiet_hour(hour: int) -> bool:
 
 async def in_quiet(uid: int) -> bool:
     """Людина ввімкнула тихі години і зараз ніч (київський час)."""
-    u = await db.get_user(uid)
+    u = await db.get_user(uid) or {}
     return bool(u.get("quiet")) and _quiet_hour(datetime.now(TZ).hour)
 
 
@@ -79,16 +79,26 @@ def muted(user: dict | None, cat: tuple[str, str | None] | None) -> bool:
 
 
 async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic | None = None,
-                cat: tuple[str, str | None] | None = None, reply_to: int | None = None, markup=None):
-    """urgent — аварія в самому будинку людини (і відповідь на її ж дію): іде й у тихі години і без ліміту.
+                cat: tuple[str, str | None] | None = None, reply_to: int | None = None, markup=None,
+                grp: str | None = None, head: bool = True):
+    """uid — людина або її додаткова адреса (id < 0): пишемо людині, а першим рядком — про яку адресу мова (якщо їх
+    кілька; head=False — пуш не про адресу). grp — пуш про групу: в рядку всі адреси людини в ній.
+    urgent — аварія в самому будинку людини (і відповідь на її ж дію): іде й у тихі години і без ліміту.
     photo — картинка графіка: текст іде підписом до неї (якщо влазить у ліміт підпису).
     cat — вид сповіщення (див. muted): вимкнене людиною не шлемо. -> надіслане повідомлення або None."""
-    if cat and muted(await db.get_user(uid), cat):
+    u = await db.get_user(uid)
+    if not u:
+        return None  # адресу щойно видалили
+    if cat and muted(u, cat):
         await db.bump("mute_skip")
         return None
     if not urgent and await in_quiet(uid):
         await db.bump("quiet_skip")
         return None
+    header = await db.place_header(u, grp, text) if head else ""
+    menu = kb.main_menu(uid if header else None)
+    uid = u["uid"]
+    text = header + text
     if not urgent:
         now = time.time()
         recent = [t for t in _rate.get(uid, []) if now - t < RATE_WINDOW]
@@ -105,17 +115,17 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic 
     try:
         if photo and caption_fits(text):
             msg = await bot.send_photo(uid, photo.file_id or BufferedInputFile(photo.png, "grafik.png"),
-                                       caption=text, reply_markup=markup or kb.main_menu())
+                                       caption=text, reply_markup=markup or menu)
             if not photo.file_id and msg.photo:  # далі тим самим людям — уже завантажене фото, без повторної заливки
                 photo.file_id = msg.photo[-1].file_id
         else:
             try:
                 msg = await bot.send_message(uid, photo.fallback(text) if photo else text,
-                                             reply_markup=markup or kb.main_menu(), **reply)
+                                             reply_markup=markup or menu, **reply)
             except TelegramBadRequest:
                 if not reply:
                     raise
-                msg = await bot.send_message(uid, text, reply_markup=markup or kb.main_menu())  # те повідомлення видалили
+                msg = await bot.send_message(uid, text, reply_markup=markup or menu)  # те повідомлення видалили
         await db.bump("push")
         return msg
     except TelegramForbiddenError:
@@ -127,10 +137,15 @@ async def _send(bot: Bot, uid: int, text: str, urgent: bool = False, photo: Pic 
     return None
 
 
-async def _edit(bot: Bot, uid: int, message_id: int, text: str, markup=None) -> bool:
+async def _edit(bot: Bot, uid: int, message_id: int, text: str, markup=None, grp: str | None = None) -> bool:
     """Оновити вже надіслане сповіщення (тихо, без нового звуку). False — не вийшло (старе / видалене)."""
+    u = await db.get_user(uid)
+    if not u:
+        return False
+    header = await db.place_header(u, grp, text)
     try:
-        await bot.edit_message_text(text, chat_id=uid, message_id=message_id, reply_markup=markup or kb.main_menu())
+        await bot.edit_message_text(header + text, chat_id=u["uid"], message_id=message_id,
+                                    reply_markup=markup or kb.main_menu(uid if header else None))
         await db.bump("push_edit")
         return True
     except TelegramBadRequest as e:
@@ -143,14 +158,14 @@ async def _edit(bot: Bot, uid: int, message_id: int, text: str, markup=None) -> 
 
 
 async def _send_or_edit(bot: Bot, uid: int, key: str, text: str, *, cat, urgent: bool = False,
-                        max_age: int = 12 * 3600, markup=None) -> None:
+                        max_age: int = 12 * 3600, markup=None, grp: str | None = None) -> None:
     """Одне повідомлення на одну подію: є свіже надіслане під key — редагуємо його (без звуку), інакше нове."""
     prev = json.loads(await db.kv_get(key) or "null")
     if prev and time.time() - prev.get("ts", 0) < max_age and not muted(await db.get_user(uid), cat):
-        if await _edit(bot, uid, prev["id"], text, markup):
+        if await _edit(bot, uid, prev["id"], text, markup, grp):
             await db.kv_set(key, json.dumps({**prev, "text": text}, ensure_ascii=False))
             return
-    msg = await _send(bot, uid, text, urgent=urgent, cat=cat, markup=markup)
+    msg = await _send(bot, uid, text, urgent=urgent, cat=cat, markup=markup, grp=grp)
     if isinstance(mid := getattr(msg, "message_id", None), int):
         await db.kv_set(key, json.dumps({"id": mid, "ts": int(time.time()), "text": text}, ensure_ascii=False))
 
@@ -197,10 +212,14 @@ async def _warn_text(u: dict, g: str, days: dict, start: float, end: float, left
     return text
 
 
-async def _evening(bot: Bot, u: dict, days: dict, dates: dict, emergency: bool, t: float):
+async def _evening(bot: Bot, mine: list[dict], days: dict, dates: dict, emergency: bool, t: float):
     """🌙 «Завтра двома словами» — раз на вечір, щойно є графік на завтра. Завтра без відключень — новина лише тоді,
-    коли сьогодні вони були."""
-    grps, today, tomorrow = db.user_groups(u), days["today"].groups, days["tomorrow"].groups if "tomorrow" in days else {}
+    коли сьогодні вони були. mine — адреси однієї людини в цього постачальника: усі одним повідомленням."""
+    u, today, tomorrow = mine[0], days["today"].groups, days["tomorrow"].groups if "tomorrow" in days else {}
+    parts: dict[tuple, list[str]] = {}  # черги -> назви адрес: дім і робота в одній групі — один абзац
+    for x in mine:
+        parts.setdefault(tuple(db.user_groups(x)), []).append(db.label(x))
+    grps = [g for p in parts for g in p]
     if not EVENING_HOUR <= t < EVENING_END or muted(u, ("evening", None)) or not all(g in tomorrow for g in grps):
         return
     if not any(tomorrow[g] or today.get(g) for g in grps):
@@ -208,10 +227,14 @@ async def _evening(bot: Bot, u: dict, days: dict, dates: dict, emergency: bool, 
     if not await db.mark_sent(f"evening:{dates['tomorrow']}:{u['id']}"):
         return
     lines = ["🌙 <b>Завтра двома словами</b>"]
-    lines += [outlook.tomorrow_text(tomorrow[g], g if len(grps) > 1 else "") for g in grps]
+    named = len(await db.places(u["uid"])) > 1
+    for p, names in parts.items():
+        if named:
+            lines.append(f"\n<b>{escape(', '.join(names))}</b>")
+        lines += [outlook.tomorrow_text(tomorrow[g], g if len(p) > 1 else "") for g in p]
     if emergency:
         lines.append("🚨 Зараз діють екстрені, тож графік може не спрацювати.")
-    await _send(bot, u["id"], "\n".join(lines), cat=("evening", None), markup=kb.evening_kb())
+    await _send(bot, u["id"], "\n".join(lines), cat=("evening", None), markup=kb.evening_kb(), head=False)
     await asyncio.sleep(0.05)
 
 
@@ -235,13 +258,18 @@ async def tick(bot: Bot):
         for c in found:
             if c.date in dates.values():
                 changes.setdefault(c.grp, []).append(change_text(c, name, emergency and c.day == "today", t))
+        told: dict[str, set[int]] = {}  # черга -> кому вже кажемо: дім і робота в одній групі — один пуш
+        people: dict[int, list[dict]] = {}
         for u in users:
             if not db.wants_push(u) or _prov(u) != prov:
                 continue
-            grps = db.user_groups(u)  # у будинку з кількома чергами — про кожну
+            people.setdefault(u["uid"], []).append(u)
+            grps = [g for g in db.user_groups(u) if u["uid"] not in told.setdefault(g, set())]  # кілька черг — про кожну
+            for g in grps:
+                told[g].add(u["uid"])
             for g in grps:
                 for text, pic in changes.get(g, []):
-                    await _send(bot, u["id"], text, photo=pic, cat=("sched", None))
+                    await _send(bot, u["id"], text, photo=pic, cat=("sched", None), grp=g)
                     await asyncio.sleep(0.05)
             # 2) попередження перед відключенням — шлемо і під час екстрених (так просять користувачі)
             for g in grps:
@@ -251,10 +279,11 @@ async def tick(bot: Bot):
                     if 0 <= left <= u["notify_min"] and await db.mark_sent(f"warn:{day}:{u['id']}:{prov}:{at}"):
                         if await card.note_slot(bot, u, start, end):
                             continue  # уже темно, і картка відкрита — рядок у ній, а не нове повідомлення
-                        who = f" у групі {g}" if len(grps) > 1 else ""
+                        who = f" у групі {g}" if len(db.user_groups(u)) > 1 else ""
                         await _send(bot, u["id"], await _warn_text(u, g, days, start, end, left, who, bool(emergency)),
-                                    cat=("warn", "off"))
-            await _evening(bot, u, days, dates, bool(emergency), t)
+                                    cat=("warn", "off"), grp=g)
+        for mine in people.values():
+            await _evening(bot, mine, days, dates, bool(emergency), t)
 
 
 def change_text(c, name: str, emergency: bool = False, now: float | None = None) -> tuple[str, Pic | None]:
@@ -364,13 +393,13 @@ async def send_alerts(bot: Bot):
                         continue
                     await mark_on(prov, a["grp"])
         ahead = await _power_line(prov, [a["grp"]]) if a["kind"] == "on" and prov in db.PROVIDERS and a["grp"] != "*" else ""
-        for u in users:
-            if _matches(prov, u) and (a["grp"] == "*" or a["grp"] in db.user_groups(u)):
-                if a["grp"] != "*" and a["kind"] in MUTE_DIRS and await card.group_event(bot, u, a["grp"], a["kind"], src):
-                    continue
-                await _send(bot, u["id"], a["text"] + ahead + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
-                            cat=("group", a["kind"] if a["kind"] in MUTE_DIRS else None))
-                await asyncio.sleep(0.05)  # ліміт Telegram ~30 повідомлень/с
+        one = None if a["grp"] == "*" else a["grp"]
+        for u in db.once([u for u in users if _matches(prov, u) and (not one or one in db.user_groups(u))]):
+            if a["grp"] != "*" and a["kind"] in MUTE_DIRS and await card.group_event(bot, u, a["grp"], a["kind"], src):
+                continue
+            await _send(bot, u["id"], a["text"] + ahead + f"\n\n<i>{ALERT_FOOTER.get(src, ALERT_FOOTER['channel'])}</i>",
+                        cat=("group", a["kind"] if a["kind"] in MUTE_DIRS else None), grp=one, head=bool(one))
+            await asyncio.sleep(0.05)  # ліміт Telegram ~30 повідомлень/с
 
 
 async def _power_line(prov: str, grps: list[str]) -> str:
@@ -467,12 +496,11 @@ async def crowd_check(bot: Bot):
             text += "\n\n<i>Неофіційно — за повідомленнями в чатах</i>"
 
             users = users if users is not None else [u for u in await db.users_with_group() if db.wants_push(u)]
-            for u in users:
-                if grp in db.user_groups(u) and _prov(u) == prov:
-                    if await card.group_event(bot, u, grp, "partial" if part else new, "crowd"):
-                        continue
-                    await _send(bot, u["id"], text, cat=("group", new))
-                    await asyncio.sleep(0.05)
+            for u in db.once([u for u in users if grp in db.user_groups(u) and _prov(u) == prov]):
+                if await card.group_event(bot, u, grp, "partial" if part else new, "crowd"):
+                    continue
+                await _send(bot, u["id"], text, cat=("group", new), grp=grp)
+                await asyncio.sleep(0.05)
             log.info("crowd %s %s -> %s (%d on / %d off)", prov, grp, new, n_on, n_off)
 
 
@@ -520,11 +548,15 @@ async def emergency_check(bot: Bot):
             sch = await get_schedule(provider=prov)
         log.info("emergency %s -> %s (%s)", prov, em.active, em.source)
         users = users if users is not None else [u for u in await db.users_with_group() if db.wants_push(u)]
-        for u in users:
-            if _prov(u) == prov:
-                await _send(bot, u["id"], text + (now_status(sch.get("today", {}).get(u["grp"])) if sch else ""),
-                            cat=("group", "off" if em.active else "on"))
-                await asyncio.sleep(0.05)
+        mine = [u for u in users if _prov(u) == prov]
+        for u in db.once(mine):
+            tail = ""
+            if sch:
+                own = [x for x in mine if x["uid"] == u["uid"]]
+                tail = "\n".join((f"{escape(db.label(x))}: " if len(own) > 1 else "")
+                                 + now_status(sch.get("today", {}).get(x["grp"])) for x in own)
+            await _send(bot, u["id"], text + tail, cat=("group", "off" if em.active else "on"), head=False)
+            await asyncio.sleep(0.05)
 
 
 _site_next = 0.0
@@ -729,7 +761,10 @@ async def send_incidents(bot: Bot):
             text = text.replace("\nℹ️ Можуть", f"\n{fc}\nℹ️ Можуть", 1)
         if head:
             text += f"\n🔄 Оновлено о {datetime.now(TZ):%H:%M}"
+        told: set[int] = set()  # дім і робота в одній групі — одне повідомлення
         for u in await db.users_in_group(inc["operator"], inc["group_name"]):
+            if u["uid"] in told:
+                continue
             if await db.kv_get(f"house:{u['id']}"):  # про свій будинок людина вже отримала особистий пуш
                 continue
             if inc.get("street_name") and u.get("street") and u.get("house"):
@@ -740,7 +775,8 @@ async def send_incidents(bot: Bot):
             key = f"incmsg:{u['id']}:{inc['operator']}:{inc['group_name']}:{inc['reason']}"
             if not head:
                 await db.kv_set(key, "")
-            await _send_or_edit(bot, u["id"], key, text, cat=("group", "off"))
+            told.add(u["uid"])
+            await _send_or_edit(bot, u["id"], key, text, cat=("group", "off"), grp=inc["group_name"])
             await asyncio.sleep(0.05)
         log.info("аварія %s %s: %s до %s — групі розіслано", inc["operator"], inc["group_name"], inc["reason"],
                  datetime.fromtimestamp(inc["end_time"], TZ).strftime("%H:%M %d.%m"))
@@ -815,21 +851,36 @@ async def svitlobot_check(bot: Bot):
             await mark_on(c.provider, c.grp)
         ahead = await _power_line(c.provider, [c.grp]) if c.state == svitlobot.ON else ""
         text = svitlobot.notify_text(c, db.PROVIDER_NAME[c.provider]) + ahead + "\n\n<i>За даними датчиків Світлобота</i>"
+        told: set[int] = set()
         for u in users:
-            if c.grp in db.user_groups(u) and _prov(u) == c.provider:
+            if c.grp in db.user_groups(u) and _prov(u) == c.provider and u["uid"] not in told:
                 if await db.kv_get(f"house:{u['id']}"):
                     continue  # про свій будинок людина вже знає (близнюк чи сайт ДТЕК) — групою не дублюємо
+                told.add(u["uid"])
                 if await card.group_event(bot, u, c.grp, c.state, "sensors"):
                     continue
-                await _send(bot, u["id"], text, cat=("group", "off" if c.state == svitlobot.OFF else "on"))
+                await _send(bot, u["id"], text, cat=("group", "off" if c.state == svitlobot.OFF else "on"), grp=c.grp)
                 await asyncio.sleep(0.05)
 
 
 async def digest_text(u: dict) -> str:
-    """☀️ Ранкове зведення: будинок (сайт ДТЕК), графік на сьогодні, екстрені й аварії по черзі."""
+    """☀️ Ранкове зведення: будинок (сайт ДТЕК), графік на сьогодні, екстрені й аварії по черзі — по кожній адресі."""
+    all_ = await db.places(u["id"])
+    mine = [x for x in all_ if x["push"]] or [u]
+    lines = ["☀️ <b>Доброго ранку!</b>"]
+    for x in mine:
+        if len(all_) > 1:
+            lines += ["", f"<b>{escape(db.label(x))}</b>"]
+        lines += await _digest_place(x)
+    if any([await db.get_emergency(p) for p in {_prov(x) for x in mine}]):
+        lines += ["", "🚨 У Дніпрі діють екстрені відключення — графік може не діяти"]
+    return "\n".join(lines)
+
+
+async def _digest_place(u: dict) -> list[str]:
     prov, grp = _prov(u), u.get("grp")
     name = db.PROVIDER_NAME[prov]
-    lines = ["☀️ <b>Доброго ранку!</b>"]
+    lines = []
     if house := await status.house_block(u):
         lines += ["", house]
     if grp:
@@ -839,9 +890,7 @@ async def digest_text(u: dict) -> str:
             lines += ["", f"🏢 {name}\n" + day_text(g, days["today"].groups.get(g), "Сьогодні")]
             for inc in (await db.active_incidents(prov, g, int(now.timestamp())))[:2]:
                 lines.append(status.incident_line(inc, now))
-    if await db.get_emergency(prov):
-        lines += ["", "🚨 У Дніпрі діють екстрені відключення — графік може не діяти"]
-    return "\n".join(lines)
+    return lines
 
 
 async def morning_digest(bot: Bot):
@@ -853,7 +902,7 @@ async def morning_digest(bot: Bot):
     users = await db._all("SELECT * FROM users WHERE digest=1 AND notify_on=1 AND blocked=0")
     for u in users:
         try:
-            await _send(bot, u["id"], await digest_text(u), urgent=True)
+            await _send(bot, u["id"], await digest_text(u), urgent=True, head=False)
         except Exception:
             log.exception("зведення %s", u["id"])
         await asyncio.sleep(0.05)
@@ -879,7 +928,7 @@ async def twin_check(bot: Bot, now: float | None = None):
         street, num = row["k"].removeprefix("twin_notice:").split("|", 1)
         name = twins.sensor_name(twins.sensors().get(row["v"]) or {"street": row["v"], "house": ""})
         await db.kv_set(row["k"], "")
-        for u in await db._all("SELECT id FROM users WHERE street=? AND house=?", (street, num)):
+        for u in await db._all("SELECT id FROM spots WHERE street=? AND house=?", (street, num)):
             await _send(bot, u["id"], twins.broke_manual_text(name), cat=("house", None))
     events = await twins.pending_events(now, commit=False)  # оброблені позначаємо по одній, нижче
     if not events:
@@ -903,8 +952,9 @@ async def _twin_event(bot: Bot, ev: dict, now: float, sch: dict, users: list[dic
     for p in pushes:
         await _twin_push(bot, p, ev, name)
     for p in polls:
+        here = next((x for x in await db.places(p.uid) if (x["street"], x["house"]) == (p.street, p.num)), None)
         try:
-            msg = await bot.send_message(p.uid, twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
+            msg = await bot.send_message(p.uid, (await db.place_header(here) if here else "") + twins.poll_text(name), reply_markup=kb.twin_poll_kb(ev["event"]))
         except TelegramForbiddenError:
             await db.set_user(p.uid, blocked=1)
             continue

@@ -9,7 +9,7 @@
   },
   "svitlobot_ingenerna9": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "вул. Інженерна",
     "house": "9",
     "lat": 48.4087,
@@ -66,7 +66,7 @@
   },
   "svitlobot_PingoftheRing": {
     "provider": "dtek",
-    "grp": "14.1",
+    "grp": "2.1",
     "street": "пров. Фестивальний",
     "house": "14",
     "addr_src": "map",
@@ -169,8 +169,8 @@
     "grp": "17.1",
     "street": "вул. Набережна Перемоги",
     "house": "108",
-    "lat": 48.4247,
-    "lon": 35.0616
+    "lat": 48.4241,
+    "lon": 35.0612
   },
   "svitlobot_kalinova_47": {
     "provider": "dtek",
@@ -248,7 +248,7 @@
   },
   "svitlobot_zpsh2_dp_ua": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "шосе Запорізьке",
     "house": "2/А",
     "lat": 48.4245,
@@ -256,7 +256,7 @@
   },
   "svitlobot_Inzhenerna3": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "вул. Інженерна",
     "house": "3",
     "lat": 48.4084,
@@ -322,7 +322,7 @@
   },
   "svitlobot_poly42a": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "просп. Олександра Поля",
     "house": "42/А",
     "lat": 48.4574,
@@ -370,7 +370,7 @@
   },
   "svitlobot_y13": {
     "provider": "dtek",
-    "grp": "17.1",
+    "grp": "18.1",
     "street": "пл. Успенська",
     "house": "1",
     "lat": 48.4469,
@@ -524,7 +524,7 @@
   },
   "svitlobot_oleksy": {
     "provider": "dtek",
-    "grp": "18.1",
+    "grp": "13.1",
     "street": "вул. Тихого Олекси",
     "house": "36",
     "lat": 48.4855,
@@ -572,7 +572,7 @@
   },
   "svitlobot_Vernadskogo1": {
     "provider": "dtek",
-    "grp": "17.1",
+    "grp": "18.1",
     "street": "вул. Вернадського Володимира",
     "house": "1",
     "lat": 48.4609,
@@ -642,7 +642,7 @@
   },
   "svitlobot_mariinska16": {
     "provider": "dtek",
-    "grp": "18.1",
+    "grp": "13.1",
     "street": "вул. Маріїнська",
     "house": "16",
     "lat": 48.4598,
@@ -686,8 +686,8 @@
     "grp": "13.1",
     "street": "вул. Моніторна",
     "house": "10",
-    "lat": 48.4756,
-    "lon": 34.9061
+    "lat": 48.4781,
+    "lon": 34.9067
   },
   "svitlobot_Berezinska34": {
     "provider": "dtek",
@@ -707,7 +707,7 @@
   },
   "svitlobot_dnipro_robocha_73": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "вул. Робоча",
     "house": "73",
     "lat": 48.4506,
@@ -822,7 +822,7 @@
   },
   "Svitlobot_kanatna128": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "вул. Канатна",
     "house": "128",
     "lat": 48.4601,
@@ -830,7 +830,7 @@
   },
   "svitlobot_prPola42": {
     "provider": "dtek",
-    "grp": "15.1",
+    "grp": "2.1",
     "street": "просп. Олександра Поля",
     "house": "42",
     "lat": 48.4567,
@@ -873,7 +873,7 @@
     "lat": 48.5325,
     "lon": 35.0635,
     "provider": "dtek",
-    "grp": "16.1"
+    "grp": "14.1"
   },
   "svitlobot_topolya2_39": {
     "street": "ж/м Тополя-2",
@@ -969,7 +969,7 @@
     "lat": 48.5134,
     "lon": 35.0916,
     "provider": "dtek",
-    "grp": "16.1"
+    "grp": "2.1"
   },
   "svitlobot_leto": {
     "street": "вул. Глобинська",
@@ -1003,7 +1003,7 @@
     "lat": 48.4298,
     "lon": 35.0107,
     "provider": "dtek",
-    "grp": "15.1"
+    "grp": "2.1"
   },
   "svitlobot_Lyubymivka_Peredova_48": {
     "street": "вул. Передова",
@@ -1042,8 +1042,8 @@
     "street": "вул. Озерна",
     "house": "52А",
     "addr_src": "map",
-    "lat": 48.5681,
-    "lon": 35.1013
+    "lat": 48.5619,
+    "lon": 35.1527
   },
   "svitlobot_metrobudivska5_23": {
     "street": "вул. Метробудівська",
@@ -1091,6 +1091,95 @@
     "house": "100",
     "addr_src": "map",
     "lat": 48.5096,
-    "lon": 35.0083
+    "lon": 35.0083,
+    "provider": "dtek",
+    "grp": "2.1"
+  },
+  "svitlobot_s_t_Zorya": {
+    "street": "вул. с-т Зоря",
+    "house": "15",
+    "addr_src": "map",
+    "lat": 48.5673,
+    "lon": 35.2636
+  },
+  "svitlobot_djsndi": {
+    "street": "вул. Панікахи",
+    "house": "65",
+    "lat": 48.3961,
+    "lon": 35.0308,
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_donetskeshose124": {
+    "street": "шосе Донецьке",
+    "house": "124",
+    "lat": 48.5245,
+    "lon": 35.0312,
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_lift": {
+    "street": "шосе Донецьке",
+    "house": "123",
+    "lat": 48.5246,
+    "lon": 35.0261,
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_shtabnyi": {
+    "street": "пров. Штабний",
+    "house": "8",
+    "lat": 48.4059,
+    "lon": 35.0704,
+    "provider": "dtek",
+    "grp": "17.1"
+  },
+  "svitlobot_Kalinovaya76": {
+    "street": "вул. Калинова",
+    "house": "76",
+    "lat": 48.5154,
+    "lon": 35.0572,
+    "provider": "dtek",
+    "grp": "14.1"
+  },
+  "svitlobot_divocha7": {
+    "street": "вул. Дівоча",
+    "house": "7",
+    "lat": 48.5101,
+    "lon": 35.0723,
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_mazepa": {
+    "street": "просп. Івана Мазепи",
+    "house": "41",
+    "lat": 48.4644,
+    "lon": 34.9759,
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_maz31": {
+    "street": "просп. Мазепи Івана",
+    "house": "31",
+    "lat": 48.4665,
+    "lon": 34.9794,
+    "provider": "dtek",
+    "grp": "15.1"
+  },
+  "svitlobot_DniproOLT": {
+    "street": "просп. Калнишевського Петра",
+    "house": "27/А",
+    "lat": 48.5111,
+    "lon": 35.0896,
+    "provider": "dtek",
+    "grp": "16.1"
+  },
+  "svitlobot_parus_naberzhnaya": {
+    "street": "вул. Набережна Заводська",
+    "house": "145",
+    "lat": 48.4832,
+    "lon": 34.9093,
+    "provider": "dtek",
+    "grp": "13.1"
   }
 }

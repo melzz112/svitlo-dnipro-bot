@@ -45,8 +45,10 @@ _LOCK = asyncio.Lock()  # кнопки й цикл правлять ту сам�
 _checked: dict[int, float] = {}
 
 
-def on(uid: int) -> bool:
-    return CARD_MODE == "all" or (CARD_MODE == "admin" and uid in ADMIN_IDS)
+async def on(uid: int) -> bool:
+    if CARD_MODE != "admin":
+        return CARD_MODE == "all"
+    return bool(u := await db.get_user(uid)) and u["uid"] in ADMIN_IDS
 
 
 # ---------- час ----------
@@ -237,10 +239,15 @@ async def _build(u: dict, rec: dict, recheck: bool = False) -> tuple[str, object
 
         url = cek_site.CEK_URL if prov == "cek" else dtek_site.PAGE_URL
     return "\n".join(lines), kb.card_kb(fresh, more, ask, diagnose.claim(u) if claim else "", url,
-                                        db.PROVIDER_NAME[prov])
+                                        db.PROVIDER_NAME[prov], u["id"])
 
 
 # ---------- показ ----------
+def _grp(rec: dict) -> str | None:
+    """Картка про всю групу — у заголовку всі адреси людини в ній; про будинок чи «в мене» — лише ця адреса."""
+    return rec.get("grp") if rec["scope"] == "group" and not rec.get("me") else None
+
+
 def _cat(rec: dict, what: str):
     if rec.get("me"):
         return None  # людина сама попросила стежити
@@ -252,7 +259,7 @@ async def _post(bot, uid: int, rec: dict, body: str, markup) -> bool:
     import notifier
 
     msg = await notifier._send(bot, uid, body, urgent=rec["scope"] == "house" or bool(rec.get("me")),
-                               cat=_cat(rec, "off"), markup=markup)
+                               cat=_cat(rec, "off"), markup=markup, grp=_grp(rec))
     mid = getattr(msg, "message_id", None)
     if not isinstance(mid, int):
         return False
@@ -262,9 +269,9 @@ async def _post(bot, uid: int, rec: dict, body: str, markup) -> bool:
 
 
 async def _drop(bot, uid: int, mid: int | None):
-    if mid:
+    if mid and (u := await db.get_user(uid)):
         try:
-            await bot.delete_message(uid, mid)
+            await bot.delete_message(u["uid"], mid)
         except Exception as e:  # давня чи вже видалена — не біда
             log.debug("картка %s: стару не прибрано: %r", uid, e)
 
@@ -282,7 +289,7 @@ async def _edit(bot, uid: int, rec: dict, body: str, markup):
 
     if rec.get("fails", 0) >= EDIT_FAILS:
         return
-    if await notifier._edit(bot, uid, rec["id"], body, markup):
+    if await notifier._edit(bot, uid, rec["id"], body, markup, _grp(rec)):
         rec.update(body=body, fails=0)
     else:
         rec["fails"] = rec.get("fails", 0) + 1
@@ -348,13 +355,13 @@ async def _close(bot, u: dict, rec: dict, src: str):
     await _put(uid, None)
     await db.kv_set(f"card_done:{uid}", json.dumps({"ts": now, "by": src, "rec": {
         k: rec.get(k) for k in ("scope", "src", "grp", "start", "event")}}, ensure_ascii=False))
-    await _edit(bot, uid, rec, f"✅ <b>Світло є з {clock(now)}</b>\nБуло темно {dark}", kb.main_menu())
+    await _edit(bot, uid, rec, f"✅ <b>Світло є з {clock(now)}</b>\nБуло темно {dark}", None)
     if src == "self" or not (db.wants_push(u) or rec.get("me")):
         return
     head, who = SRC_ON[src]
     text = f"💡 <b>{head}</b>\nБуло темно {dark}" + await notifier._power_line(_prov(u), db.user_groups(u))
     await notifier._send(bot, uid, text + f"\n\n<i>За даними: {who}</i>", urgent=rec["scope"] == "house" or bool(rec.get("me")),
-                         cat=_cat(rec, "on"), markup=kb.card_on_kb())
+                         cat=_cat(rec, "on"), markup=kb.card_on_kb(uid), grp=_grp(rec))
 
 
 # ---------- події з пушів ----------
@@ -383,7 +390,7 @@ async def _old_way(uid: int) -> bool:
 async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
     """Група: off | on | partial (частина групи, «почали вмикати»). True — подію взяла картка, окремий пуш не потрібен."""
     uid = u["id"]
-    if not on(uid):
+    if not await on(uid):
         return False
     async with _LOCK:
         rec = await _get(uid)
@@ -406,10 +413,12 @@ async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
 
 async def house_event(bot, uid: int, mode: str, src: str, event: str | None = None) -> bool:
     """Будинок людини (сайт ДТЕК / близнюк): off | upd | on. True — подію взяла картка."""
-    if not on(uid):
+    if not await on(uid):
         return False
     async with _LOCK:
         u, rec = await db.get_user(uid), await _get(uid)
+        if not u:
+            return True  # адресу щойно видалили
         if mode == "on":
             if rec:
                 await _close(bot, u, rec, src)
@@ -429,7 +438,7 @@ async def house_event(bot, uid: int, mode: str, src: str, event: str | None = No
 async def district_event(bot, u: dict, grp: str, n: int, ts: float) -> bool:
     """«Гасне твій район» (district.py): відкрити картку-попередження. True — людина її отримала."""
     uid = u["id"]
-    if not on(uid):
+    if not await on(uid):
         return False
     async with _LOCK:
         if await _get(uid) or await _old_way(uid) or await _said_on_lately(uid, QUIET_AFTER_ON_SEC):
@@ -441,7 +450,7 @@ async def district_event(bot, u: dict, grp: str, n: int, ts: float) -> bool:
 async def _hush(bot, uid: int, rec: dict, text: str):
     """Попередження не справдилось: тихо закриваємо; card_done не пишемо — справжнє «погасло» має дзвонити."""
     await _put(uid, None)
-    await _edit(bot, uid, rec, text, kb.card_on_kb())
+    await _edit(bot, uid, rec, text, kb.card_on_kb(uid))
 
 
 async def _district_step(bot, u: dict, rec: dict) -> bool:
@@ -463,13 +472,13 @@ async def _district_step(bot, u: dict, rec: dict) -> bool:
 
 async def known_dark(uid: int) -> bool:
     """Картка вже каже «світла немає» (попередження про район — ще ні)."""
-    rec = await _get(uid) if on(uid) else None
+    rec = await _get(uid) if await on(uid) else None
     return bool(rec and not _warning(rec))
 
 
 async def note_slot(bot, u: dict, start: float, end: float) -> bool:
     """Нагадування «скоро вимкнуть», коли картка вже відкрита: рядок у картці. True — окремо не шлемо."""
-    if not on(u["id"]):
+    if not await on(u["id"]):
         return False
     async with _LOCK:
         rec = await _get(u["id"])
@@ -535,6 +544,9 @@ async def _refresh(bot, uid: int):
     if not rec:
         return
     u, now = await db.get_user(uid), time.time()
+    if not u:  # адресу видалили разом з карткою, а цикл устиг її записати
+        await _put(uid, None)
+        return
     if rec["scope"] == "house" and not await db.kv_get(f"house:{uid}"):
         rec["scope"] = "self" if rec.get("me") else "group"  # будинок більше не стежимо як «без світла» — далі за групою
     view = await status.sensors_view(rec["grp"], _prov(u)) if rec.get("grp") else None
@@ -553,7 +565,7 @@ async def _refresh(bot, uid: int):
     if now > limit:
         await _put(uid, None)
         await _edit(bot, uid, rec, f"⌛ <b>Світла не було з {clock(rec['start'])}</b>\nНовин давно немає, тож більше не "
-                                   "стежу. Якщо світла досі нема, натисни в меню «🙋 У мене є / нема світла».", kb.main_menu())
+                                   "стежу. Якщо світла досі нема, натисни в меню «🙋 У мене є / нема світла».", None)
         return
     await _show(bot, u, rec)
 

@@ -92,10 +92,10 @@ async def support_btn(cb: CallbackQuery, state: FSMContext):
 
 
 async def _to_menu(m: Message, text: str):
-    from handlers import _menu_text
+    from handlers import _menu
 
     await m.answer(text, reply_markup=ReplyKeyboardRemove())
-    await m.answer(_menu_text(await db.get_user(m.from_user.id)), reply_markup=kb.main_menu())
+    await m.answer(await _menu(m.from_user.id), reply_markup=kb.main_menu())
 
 
 @router.message(Support.waiting, F.text == kb.CANCEL_BTN)

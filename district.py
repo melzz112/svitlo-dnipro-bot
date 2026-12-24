@@ -104,8 +104,10 @@ async def check(bot):
 
 
 async def _tell(bot, center: tuple[float, float], grps: set, n: int, t: float, sch: dict, now: float) -> int:
-    told = 0
+    told, seen = 0, set()
     for u in await db.users_with_group():
+        if u["uid"] in seen:
+            continue  # дім і робота поруч — попередження одне
         prov = u.get("provider") or "dtek"
         if not (db.wants_push(u) and u.get("street") and u.get("house")):
             continue
@@ -116,7 +118,9 @@ async def _tell(bot, center: tuple[float, float], grps: set, n: int, t: float, s
         try:
             if (await status.dark_now(u, grp, sch[prov]))[0] or await _twin_lit(u, now):
                 continue
-            told += await card.district_event(bot, u, grp, n, t)
+            if await card.district_event(bot, u, grp, n, t):
+                told += 1
+                seen.add(u["uid"])
         except Exception:  # одна людина не валить решту
             log.exception("район: %s", u["id"])
     return told

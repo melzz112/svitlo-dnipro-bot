@@ -34,6 +34,8 @@ async def build() -> str:
     with_grp = await _one("SELECT COUNT(*) FROM users WHERE grp IS NOT NULL")
     notify = await _one("SELECT COUNT(*) FROM users WHERE grp IS NOT NULL AND notify_on=1 AND blocked=0")
     with_addr = await _one("SELECT COUNT(*) FROM users WHERE street!='' AND house!=''")
+    extra = await _one("SELECT COUNT(*) FROM places WHERE grp IS NOT NULL")
+    extra_people = await _one("SELECT COUNT(DISTINCT uid) FROM places WHERE grp IS NOT NULL")
     new_24 = await _one("SELECT COUNT(*) FROM users WHERE created>=?", (now - DAY,))
     new_7 = await _one("SELECT COUNT(*) FROM users WHERE created>=?", (now - WEEK,))
     act_24 = await _one("SELECT COUNT(*) FROM users WHERE seen>=?", (now - DAY,))
@@ -46,6 +48,7 @@ async def build() -> str:
     lines += [
         "👥 <b>Користувачі</b>",
         f"Усього: <b>{total}</b> · з групою: {with_grp} · зі сповіщеннями: {notify} · з адресою: {with_addr}",
+        f"Додаткових адрес: {extra} у {extra_people} людей",
         f"Нових: за добу {new_24}, за тиждень {new_7}",
         f"Активних: за добу {act_24}, за тиждень {act_7}",
         f"ДТЕК {by_prov.get('dtek', 0)} · ЦЕК {by_prov.get('cek', 0)}",

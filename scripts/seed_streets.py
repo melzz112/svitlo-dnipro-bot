@@ -207,9 +207,11 @@ def prune_gone(con: sqlite3.Connection):
     with con:
         for sid, name in gone:
             twins = by_sig.get(street_sig(name), [])
-            users = [r[0] for r in con.execute("SELECT id FROM users WHERE street=?", (name,))]
+            # основні адреси — в users, додаткові (робота, батьки…) — в places
+            users = [r[0] for t in ("users", "places") for r in con.execute(f"SELECT id FROM main.{t} WHERE street=?", (name,))]
             if users and len(twins) == 1:
-                con.execute("UPDATE users SET street=? WHERE street=?", (twins[0], name))
+                for t in ("users", "places"):
+                    con.execute(f"UPDATE main.{t} SET street=? WHERE street=?", (twins[0], name))
                 moved.append(f"{name} -> {twins[0]} ({len(users)})")
             elif users:
                 stuck.append(f"{name} ({len(users)})")

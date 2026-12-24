@@ -47,7 +47,7 @@ router.callback_query.filter(_is_admin)
 
 
 class Adm(CallbackData, prefix="au"):
-    """a — дія, uid — людина, v — значення, f і p — з якого списку й сторінки прийшли (щоб повернутись)."""
+    """a — дія, uid — людина (або її додаткова адреса, id < 0), v — значення, f і p — з якого списку й сторінки прийшли."""
     a: str
     uid: int = 0
     v: str = ""
@@ -75,7 +75,7 @@ FILTERS = {  # код -> (назва, умова SQL)
     "all": ("Усі", "1"),
     "new": ("Нові за тиждень", "created>=:week"),
     "act": ("Активні за добу", "seen>=:day"),
-    "addr": ("З адресою", "street!='' AND house!=''"),
+    "addr": ("З адресою", "id IN (SELECT uid FROM spots WHERE street!='' AND house!='')"),
     "nogrp": ("Без групи", "grp IS NULL"),
     "off": ("Без сповіщень", "notify_on=0 AND blocked=0"),
     "blk": ("Заблокували бота", "blocked=1"),
@@ -184,11 +184,13 @@ async def find(q: str) -> list[dict]:
     q = q.strip().lstrip("@").casefold()
     if not q:
         return []
-    users = await db._all("SELECT * FROM users ORDER BY seen DESC, id")
+    spots = await db._all("SELECT * FROM spots")  # робота, батьки… — теж
     if G.is_group(q):
-        return [u for u in users if q in db.user_groups(u)]
-    return [u for u in users if q == str(u["id"])
-            or any(q in (x or "").casefold() for x in (u.get("name"), u.get("username"), _addr(u)))]
+        hit = {u["uid"] for u in spots if q in db.user_groups(u)}
+    else:
+        hit = {u["uid"] for u in spots if q == str(u["uid"])
+               or any(q in (x or "").casefold() for x in (u.get("name"), u.get("username"), _addr(u)))}
+    return [u for u in await db._all("SELECT * FROM users ORDER BY seen DESC, id") if u["id"] in hit]
 
 
 @router.message(St.find, F.text, ~F.text.startswith("/"))
@@ -211,8 +213,8 @@ def _when(ts) -> str:
 
 
 async def _get(uid: int) -> dict | None:
-    """Без db.get_user: той створив би людину, якої немає."""
-    rows = await db._all("SELECT * FROM users WHERE id=?", (uid,))
+    """Людина чи її додаткова адреса (id < 0). Без db.get_user: той створив би людину, якої немає."""
+    rows = await db._all("SELECT * FROM spots WHERE id=?", (uid,))
     return rows[0] if rows else None
 
 
@@ -221,14 +223,52 @@ def _muted_text(u: dict) -> str:
     return ", ".join(label for code, label in kb.NOTIF_TOPICS + kb.NOTIF_DIRS if code in mute)
 
 
-def card_text(u: dict) -> str:
-    state = ("🚫 заблокував(-ла) бота" if u.get("blocked") else
-             f"🔔 увімкнені, попередження за {u['notify_min']} хв" if u.get("notify_on") else "🔕 вимкнені")
-    lines = [f'👤 <b><a href="tg://user?id={u["id"]}">{escape(_name(u))}</a></b> · <code>{u["id"]}</code>', "",
-             f"🏢 {db.PROVIDER_NAME[u.get('provider') or 'dtek']} · група <b>{' + '.join(db.user_groups(u)) or '—'}</b>",
-             f"🏠 {escape(_addr(u)) or 'адреси немає'}"]
+def _place_lines(u: dict) -> list[str]:
+    lines = [f"🏢 {db.PROVIDER_NAME[u.get('provider') or 'dtek']} · група <b>{' + '.join(db.user_groups(u)) or '—'}</b>",
+             f"📍 {escape(_addr(u)) or 'адреси немає'}"]
     if u.get("addr_q"):
         lines.append(f"⏳ чекає на сайт ДТЕК: {escape(u['addr_q'].replace('|', ', '))}")
+    return lines
+
+
+async def _show(u: dict, f: str, p: int, note: str = "") -> tuple[str, object]:
+    """Картка людини або її додаткової адреси."""
+    every = await db.places(u["uid"])
+    text, markup = (place_text(u), place_kb(u, f, p)) if u["id"] < 0 else (card_text(u, every), card_kb(u, f, p, every))
+    return text + (f"\n\n{note}" if note else ""), markup
+
+
+def place_text(u: dict) -> str:
+    return "\n".join([f"<b>{escape(db.label(u))}</b> · {escape(_name(u))}", "", *_place_lines(u),
+                      f"Сповіщення про цю адресу: {'🔔 так' if u.get('push') else '🔕 ні'}"])
+
+
+def place_kb(u: dict, f: str = "all", p: int = 0):
+    b = InlineKeyboardBuilder()
+    for text, a, v in (("🔢 Група", "grps", ""), ("📍 Адреса", "addr", ""),
+                       ("🔕 Не сповіщати про неї" if u.get("push") else "🔔 Сповіщати про неї", "set", "push"),
+                       ("🗑 Видалити цю адресу", "delplace", "")):
+        b.button(text=text, callback_data=Adm(a=a, uid=u["id"], v=v, f=f, p=p))
+    b.button(text="⬅️ До людини", callback_data=Adm(a="card", uid=u["uid"], f=f, p=p))
+    b.adjust(2, 1, 1, 1)
+    return b.as_markup()
+
+
+def card_text(u: dict, every: list[dict] = ()) -> str:
+    """every — усі адреси людини: якщо їх кілька, перша підписана («🏠 Дім»), решта — рядками нижче."""
+    state = ("🚫 заблокував(-ла) бота" if u.get("blocked") else
+             f"🔔 увімкнені, попередження за {u['notify_min']} хв" if u.get("notify_on") else "🔕 вимкнені")
+    lines = [f'👤 <b><a href="tg://user?id={u["id"]}">{escape(_name(u))}</a></b> · <code>{u["id"]}</code>', ""]
+    if len(every) > 1:
+        lines.append(f"<b>{escape(db.label(u))}</b>{'' if u.get('push', 1) else ' 🔕'}")
+    lines += _place_lines(u)
+    if len(every) > 1:
+        for x in every:
+            if x["id"] < 0:
+                grp = ("ЦЕК " if x["provider"] == "cek" else "") + ("+".join(db.user_groups(x)) or "без групи")
+                lines.append(f"<b>{escape(db.label(x))}</b>{'' if x['push'] else ' 🔕'} · {grp}"
+                             + (f" · {escape(_addr(x))}" if _addr(x) else ""))
+        lines.append("")
     lines.append(f"Сповіщення: {state}")
     if muted := _muted_text(u):
         lines.append(f"Вимкнув(-ла) види: {muted}")
@@ -239,7 +279,7 @@ def card_text(u: dict) -> str:
     return "\n".join(lines)
 
 
-def card_kb(u: dict, f: str = "all", p: int = 0):
+def card_kb(u: dict, f: str = "all", p: int = 0, every: list[dict] = ()):
     b = InlineKeyboardBuilder()
 
     def btn(text, a, v=""):
@@ -251,6 +291,10 @@ def card_kb(u: dict, f: str = "all", p: int = 0):
     if _addr(u) or u.get("addr_q"):
         btn("🗑 Прибрати адресу", "deladdr")
         rows.append(1)
+    for x in every:
+        if x["id"] < 0:
+            b.button(text=f"{db.label(x)} ›"[:40], callback_data=Adm(a="card", uid=x["id"], f=f, p=p))
+            rows.append(1)
     btn("🔕 Вимкнути сповіщення" if u.get("notify_on") else "🔔 Увімкнути сповіщення", "set", "notify_on")
     rows.append(1)
     for m in (5, 15, 30, 60):
@@ -271,7 +315,7 @@ async def _card(cb: CallbackQuery, d: Adm, note: str = ""):
     if not u:
         await _edit(cb, "Такої людини в базі немає.", _cancel_kb(Adm(a="list")))
         return
-    await _edit(cb, card_text(u) + (f"\n\n{note}" if note else ""), card_kb(u, d.f, d.p))
+    await _edit(cb, *await _show(u, d.f, d.p, note))
 
 
 @router.callback_query(Adm.filter(F.a == "card"))
@@ -283,7 +327,7 @@ async def card(cb: CallbackQuery, callback_data: Adm, state: FSMContext):
 @router.callback_query(Adm.filter(F.a == "set"))
 async def toggle(cb: CallbackQuery, callback_data: Adm):
     field, u = callback_data.v, await _get(callback_data.uid)
-    if u and field in ("notify_on", "quiet", "digest"):
+    if u and field in ("notify_on", "quiet", "digest", "push"):
         new = 0 if u.get(field) else 1
         # self_off: вимкнено свідомо — інакше /start питатиме, чи не ввімкнути
         await db.set_user(u["id"], **{field: new}, **({"self_off": 1 - new} if field == "notify_on" else {}))
@@ -362,6 +406,23 @@ async def del_addr(cb: CallbackQuery, callback_data: Adm):
     await _card(cb, callback_data, "🗑 Адресу прибрано, групу лишив.")
 
 
+@router.callback_query(Adm.filter(F.a == "delplace"))
+async def del_place(cb: CallbackQuery, callback_data: Adm):
+    d, u = callback_data, await _get(callback_data.uid)
+    if not u or u["id"] > 0:
+        await _card(cb, d)
+        return
+    if d.v != "yes":
+        b = InlineKeyboardBuilder()
+        b.button(text="🗑 Так, видалити", callback_data=Adm(a="delplace", uid=u["id"], v="yes", f=d.f, p=d.p))
+        b.button(text="⬅️ Ні", callback_data=Adm(a="card", uid=u["id"], f=d.f, p=d.p))
+        await _edit(cb, f"Видалити <b>{escape(db.label(u))}</b> ({escape(_addr(u)) or 'без адреси'}) у людини "
+                        f"{escape(_name(u))}?", b.as_markup())
+        return
+    await db.place_del(u["id"])
+    await _card(cb, Adm(a="card", uid=u["uid"], f=d.f, p=d.p), f"🗑 {escape(db.label(u))}: видалено. Людині про це не писав.")
+
+
 @router.callback_query(Adm.filter(F.a == "addr"))
 async def addr_ask(cb: CallbackQuery, callback_data: Adm, state: FSMContext):
     if not (u := await _get(callback_data.uid)):
@@ -423,7 +484,11 @@ async def addr_set(m: Message, state: FSMContext):
         return
     await state.clear()
     u = await _get(uid)
-    await m.answer(f"{card_text(u)}\n\n{note}", reply_markup=card_kb(u, f, p))
+    if not u:  # людина тим часом сама видалила цю адресу
+        await m.answer("Цієї адреси вже немає.", reply_markup=_cancel_kb())
+        return
+    text, markup = await _show(u, f, p, note)
+    await m.answer(text, reply_markup=markup)
 
 
 # ---------- написати одній людині ----------
@@ -434,7 +499,7 @@ async def write_ask(cb: CallbackQuery, callback_data: Adm, state: FSMContext):
         await _card(cb, callback_data)
         return
     await state.set_state(St.write)
-    await state.set_data({"uid": u["id"]})
+    await state.set_data({"uid": u["uid"]})
     await _edit(cb, f"✍️ Наступне повідомлення піде людині: <b>{escape(_name(u))}</b>. Текст, фото чи файл. "
                     "Прийде від імені «Підтримка», і людина зможе відповісти.",
                 _cancel_kb(Adm(a="card", uid=u["id"], f=callback_data.f, p=callback_data.p)))
@@ -453,7 +518,7 @@ AUDIENCE = {  # код -> (назва, умова)
     "all": ("Усі", "1"),
     "act": ("Активні за тиждень", "seen>=:week"),
     "addr": ("З адресою", "street!='' AND house!=''"),
-    "nogrp": ("Без групи", "grp IS NULL"),
+    "nogrp": ("Без групи", "grp IS NULL AND id>0"),
     "dtek": ("ДТЕК", "provider='dtek' AND grp IS NOT NULL"),
     "cek": ("ЦЕК", "provider='cek' AND grp IS NOT NULL"),
 }
@@ -467,9 +532,10 @@ def _aud_name(aud: str) -> str:
 async def recipients(aud: str) -> list[int]:
     """Кому піде: без тих, хто заблокував бота, вимкнув сповіщення чи саме новини."""
     cond = AUDIENCE[aud][1] if aud in AUDIENCE else "1"
-    rows = await db._all(f"SELECT * FROM users WHERE {cond} ORDER BY id", _times())
-    return [u["id"] for u in rows if db.wants_push(u) and NEWS not in (u.get("mute") or "").split(",")
-            and (aud in AUDIENCE or aud in db.user_groups(u))]
+    rows = await db._all(f"SELECT * FROM spots WHERE {cond} ORDER BY uid", _times())  # група — за будь-якою з адрес
+    return [u["uid"] for u in db.once([
+        u for u in rows if u["notify_on"] and not u["blocked"] and NEWS not in (u.get("mute") or "").split(",")
+        and (aud in AUDIENCE or aud in db.user_groups(u))])]
 
 
 def _bc_markup(b: dict):

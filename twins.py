@@ -300,6 +300,7 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
     pushes: list[Push] = []
     by_house: dict[tuple[str, str], list[dict]] = {}
     links: dict[tuple[str, str], dict | None] = {}
+    asked: set[int] = set()  # дім і робота поруч з тим самим датчиком — опитування одне
     for u in users:
         street, num, prov = u.get("street") or "", u.get("house") or "", u.get("provider") or "dtek"
         if not street or not num or not db.wants_push(u):
@@ -331,8 +332,9 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
             continue
         if not await near(street, num, sensor["street"], sensor["house"], prov, sensor.get("provider")):
             continue
-        if await db.twin_polls_today(u["id"], now - 86400) >= TWIN_POLLS_PER_DAY:
+        if u["uid"] in asked or await db.twin_polls_today(u["uid"], now - 86400) >= TWIN_POLLS_PER_DAY:
             continue
+        asked.add(u["uid"])
         by_house.setdefault((street, num), []).append(u)
     polls: list[Poll] = []
     ranked = []
@@ -342,7 +344,7 @@ async def plan_event(ev: dict, now: float, sch: dict, users: list[dict]) -> tupl
     ranked.sort(key=lambda x: x[0])
     for _, street, num, us in ranked[:TWIN_POLL_MAX_HOUSES]:
         room = TWIN_POLL_PER_HOUSE - await db.twin_polls_for_event_house(ev["event"], street, num)
-        polls += [Poll(u["id"], street, num, ch, ev["event"]) for u in us[:max(room, 0)]]
+        polls += [Poll(u["uid"], street, num, ch, ev["event"]) for u in us[:max(room, 0)]]
     return pushes, polls
 
 
@@ -378,6 +380,15 @@ def poll_text(name: str) -> str:
 PUSH_ANSWER_SEC = 6 * 3600  # кнопку під пушем близнюка можна натиснути пізніше, ніж відповісти на опитування
 
 
+async def _place_of(uid: int, channel: str) -> dict | None:
+    """Про яку адресу людини був пуш цього датчика: та, чий він близнюк; інакше — перша."""
+    u = await db.get_user(uid)
+    for x in await db.places(uid) if uid > 0 else ():
+        if x["street"] and x["house"] and (link := await best_link(x["street"], x["house"])) and link["channel"] == channel:
+            return x
+    return u
+
+
 async def answer(uid: int, ev: str, v: str, now: float) -> str:
     """Кнопка під опитуванням чи пушем близнюка -> голос будинку. Адреса — з опитування (людина могла переїхати)."""
     from config import TWIN_VOTE_WINDOW_SEC
@@ -400,7 +411,8 @@ async def answer(uid: int, ev: str, v: str, now: float) -> str:
         return text
     if now - int(ts) > PUSH_ANSWER_SEC:
         return "⌛ Це вже давнє повідомлення — дякую!"
-    u = await db.get_user(uid)
+    u = await _place_of(uid, channel) or {}
+    uid = u.get("id", uid)
     if not u.get("street") or not u.get("house"):
         return "👌 Дякую!"
     await vote(ev, u["street"], u["house"], channel, False)

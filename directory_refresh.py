@@ -209,7 +209,8 @@ async def _fail_outcome(uid) -> str:
     """Що людина зробила після невдалої спроби — за її теперішнім станом."""
     if not uid:
         return ""  # старі записи — без uid
-    rows = await db._all("SELECT street, house, grp, provider FROM users WHERE id=?", (uid,))
+    rows = await db._all("SELECT street, house, grp, provider FROM spots WHERE uid=? ORDER BY street='' OR house='', grp IS NULL",
+                         (uid,))  # усі адреси людини; найповніша — перша
     if not rows:
         return " → ❓"
     u = rows[0]

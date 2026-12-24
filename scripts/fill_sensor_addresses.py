@@ -6,7 +6,8 @@
 
 --points — точки з карти svitlobot.in.ua/map (рядок «slug|адреса|lat|lon|D14.1 або C1.1 або -»): точна адреса й
 координати від самого Світлобота; нові канали додаються в список (юзербот підпишеться після перезапуску).
---js — друкує JS, який на відкритій карті повертає такі рядки лише для датчиків, яких ще немає в списку.
+--js — друкує JS, який на відкритій карті повертає такі рядки лише для точок, яких ще немає в списку («?» замість
+назви каналу: карта її не віддає, назва видна в картці датчика).
 
 Група нового датчика — з довідника ДТЕК за адресою, а якщо будинку там немає — з карти (її вписав власник датчика).
 Група на Світлоботі буває застарілою (Калинова 47 там 16.1, а на сайті ДТЕК і за фактом — 14.1), але й довідник
@@ -109,6 +110,9 @@ def merge_points(channels: dict, points_path: str, streets: list[str], conn) -> 
         if not line.strip():
             continue
         slug, addr, lat, lon, label = line.split("|")
+        if slug.strip() in ("", "?"):  # назву каналу ще не подивились на карті
+            print(f"ПРОПУСТИВ {addr}: немає назви каналу")
+            continue
         ch = "svitlobot_" + slug.lstrip("~")
         ch = next((k for k in channels if k.lower() == ch.lower()), ch)
         fresh = ch not in channels
@@ -146,19 +150,24 @@ const u = performance.getEntriesByType('resource').map(e => e.name).filter(n => 
 const raw = u ? await (await fetch(u)).text() : '';
 const all = raw.split('\\n').map(l => l.split(';&&&;')).filter(f => f.length > 9);
 const box = all.filter(f => +f[6] > 48.32 && +f[6] < 48.60 && +f[7] > 34.75 && +f[7] < 35.30);
-const id = s => s.replace(/^svitlobot_/i, '').toLowerCase();
-const here = new Set(box.map(f => id(f[4])));
+const free = new Set(known.map((k, i) => i)), fresh = [];
+for (const f of box) {
+  const i = [...free].find(i => Math.abs(known[i][1] - f[6]) < 0.0002 && Math.abs(known[i][2] - f[7]) < 0.0003);
+  if (i === undefined) fresh.push(f); else free.delete(i);
+}
 const row = f => { const g = f[9].match(/(ДТЕК|ЦЕК)\\) — група ([\\d.]+)/);
-  return ['~' + f[4].replace(/^svitlobot_/i, ''), f[3].replace(/^(м\\.)?\\s*Дніпро\\s*(->|,)\\s*/i, ''),
+  return ['?', f[3].replace(/^(м\\.)?\\s*Дніпро\\s*(->|,)\\s*/i, ''),
           (+f[6]).toFixed(4), (+f[7]).toFixed(4), g ? (g[1] == 'ЦЕК' ? 'C' : 'D') + g[2] : '-'].join('|'); };
-const fresh = box.filter(f => !known.includes(id(f[4]))).map(row);
-const gone = all.length ? known.filter(k => !here.has(k)) : [];
-`усього ${all.length}, Дніпро ${box.length}, нових ${fresh.length}, зникли: ${gone.join(' ') || '—'}\\n` + fresh.join('\\n')"""
+[`усього ${all.length}, Дніпро ${box.length}, нових точок ${fresh.length}; без точки: `
+ + ([...free].map(i => known[i][0]).join(' ') || '—'), ...fresh.map(row)]"""
 
 
 def map_js(channels: dict) -> str:
-    """JS для відкритої сторінки svitlobot.in.ua/map: рядки для --points лише по датчиках, яких ще немає в списку."""
-    return JS % json.dumps([k.lower().removeprefix("svitlobot_") for k in channels], ensure_ascii=False)
+    """JS для відкритої сторінки svitlobot.in.ua/map: рядки для --points лише по точках, яких ще немає в списку.
+    Назв каналів у даних карти немає (з 23.12.2026) — впізнаємо за координатами, а «?» у рядку треба замінити назвою
+    каналу з картки датчика. «Без точки» й нова точка з тією ж адресою — той самий датчик, який посунули на карті."""
+    return JS % json.dumps([[k.lower().removeprefix("svitlobot_"), v.get("lat", 0), v.get("lon", 0)]
+                            for k, v in channels.items()], ensure_ascii=False)
 
 
 def map_only_hints(channels: dict, conn, streets: list[str]) -> list[str]:

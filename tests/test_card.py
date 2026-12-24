@@ -174,11 +174,12 @@ class SoundTests(CardCase):
         for _ in range(3):
             await self.refresh()
         self.assertEqual(len(self.sent()), 1)
-        await self.site("accident", at(240))
+        end = at(240)  # один раз: інакше на межі хвилин очікуємо вже інший час
+        await self.site("accident", end)
         for _ in range(3):
             await self.refresh()
         self.assertEqual(len(self.sent()), 2)  # один раз зі звуком
-        self.assertIn(at(240)[:5], self.sent()[-1])
+        self.assertIn(end[:5], self.sent()[-1])
         self.bot.delete_message.assert_awaited_once()  # стару картку прибрали — вона лишається одна
 
     async def test_power_back_is_a_new_message_and_card_is_closed(self):

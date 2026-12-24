@@ -1,3 +1,4 @@
+import asyncio
 import time
 from datetime import datetime
 from html import escape
@@ -9,7 +10,7 @@ import logging
 import httpx
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import Command, CommandStart
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (BufferedInputFile, CallbackQuery, InlineQuery, InputMediaPhoto, Message,
@@ -25,6 +26,7 @@ import dtek_site
 import groups as G
 import honest
 import keyboards as kb
+import nearby
 import stats
 from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
                      street_options, street_type)
@@ -32,7 +34,7 @@ from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, TZ
 from render import caption_fits, day_image, day_text, now_h, svitlofor_image
-from status import _site_group, emergency_today, house_block, verdict
+from status import _site_group, dark_now, emergency_today, house_block, verdict
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +83,43 @@ def _menu_text(u: dict) -> str:
         return (f"⚡ <b>Світло Дніпро</b>\n{_pname(u)} · 🏠 {escape(u['street'])}, {escape(u['house'])} (без черги)\n\n"
                 "Обери, що показати:")
     return MENU_TEXT.format(prov=_pname(u), grp=" + ".join(db.user_groups(u)) or "—")
+
+
+async def _me(ev) -> dict:
+    """Адреса, яку людина зараз дивиться (їх може бути кілька, див. places.py)."""
+    return await db.place_current(ev.from_user.id)
+
+
+async def _tabs(u: dict) -> dict:
+    """Перемикач адрес для клавіатури екрана."""
+    return {"places": await db.places(u["uid"]), "cur": u["id"]}
+
+
+async def _whose(u: dict) -> str:
+    """«<b>💼 Робота</b>» першим рядком екрана — лише коли адрес кілька."""
+    several = len({u["id"], *(x["id"] for x in await db.places(u["uid"]))}) > 1
+    return f"<b>{escape(db.label(u))}</b>\n" if several else ""
+
+
+async def _pick_text(u: dict, prov: str = "") -> str:
+    return await _whose(u) + PICK_TEXT.format(prov=prov or _pname(u))
+
+
+def place_line(u: dict) -> str:
+    """«вул. Соколина, 14 · ДТЕК 5.1»."""
+    grps = " + ".join(db.user_groups(u))
+    addr = f"{escape(u['street'])}, {escape(u['house'])}" if u.get("street") and u.get("house") else ""
+    if u.get("addr_q") and not addr:
+        addr = "⏳ " + escape(u["addr_q"].replace("|", ", "))
+    return " · ".join(x for x in (addr, f"{_pname(u)} {grps}" if grps else "без черги" if addr else "") if x)
+
+
+async def _menu(uid: int) -> str:
+    places = await db.places(uid)
+    if len(places) < 2:
+        return _menu_text(places[0] if places else await db.get_user(uid))
+    lines = [f"<b>{escape(db.label(u))}</b>: {place_line(u)}" for u in places]
+    return "⚡ <b>Світло Дніпро</b>\n\n" + "\n".join(lines) + "\n\nОбери, що показати:"
 
 
 async def edit(cb: CallbackQuery, text: str, markup):
@@ -213,13 +252,32 @@ async def start(m: Message, state: FSMContext):
     await _remember_src(u, m.text)
     if u.get("blocked"):
         await db.set_user(u["id"], blocked=0)  # пише нам — отже, розблокував
-    if not u["grp"] and not _no_queue(u):
-        await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(None, _prov(u)))
+    await db.place_current(u["id"])  # адресу, яку почали додавати й кинули, прибираємо
+    if not await db.places(u["id"]):
+        await _hello(m, state)
+    elif not u["grp"] and not _no_queue(u):
+        await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(None, _prov(u)))
     else:
-        await m.answer(_menu_text(u), reply_markup=kb.main_menu())
+        await m.answer(await _menu(u["id"]), reply_markup=kb.main_menu())
     if not u["notify_on"] and not u.get("self_off") and (m.text or "").startswith("/start"):
         # давній запис: раніше блокування бота теж ставило notify_on=0 — чи це вибір людини, не знаємо, тож питаємо
         await m.answer(PUSH_OFF_TEXT, reply_markup=kb.push_on_kb())
+
+
+HELLO_TEXT = (
+    "👋 <b>Привіт! Я стежу за світлом у Дніпрі.</b>\n\n"
+    "Попереджу перед відключенням, напишу, коли світло зникне, до котрої години, і коли його дадуть.\n\n"
+    "🏠 <b>Скажи, де ти живеш</b>, і я стежитиму саме за твоїм будинком. Групу визначу сам.\n\n"
+    "✍️ Напиши адресу, напр. <i>Яворницького 3</i>\n"
+    "📍 або надішли геопозицію кнопкою внизу, коли ти вдома. Я перепитаю, чи правильно визначив будинок.\n\n"
+    "🔒 Координати не зберігаю, лише вулицю й номер будинку."
+)
+
+
+async def _hello(m: Message, state: FSMContext):
+    """Нова людина: одразу просимо адресу (текстом чи геопозицією), група вручну — запасний шлях."""
+    await state.set_state(Addr.waiting)
+    await m.answer(HELLO_TEXT, reply_markup=kb.location_kb(new=True))
 
 
 PUSH_OFF_TEXT = "🔕 Сповіщення зараз вимкнені: я не напишу, коли вимикатимуть чи даватимуть світло."
@@ -233,39 +291,44 @@ async def push_on(cb: CallbackQuery, callback_data: kb.Toggle):
 
 @router.callback_query(kb.SetProvider.filter())
 async def set_provider(cb: CallbackQuery, callback_data: kb.SetProvider):
-    await db.set_user(cb.from_user.id, provider=callback_data.code, grp_extra="")
-    u = await db.get_user(cb.from_user.id)
-    await edit(cb, PICK_TEXT.format(prov=_pname(u)), kb.groups_kb(u["grp"], _prov(u)))
+    pid = (await db.place_target(cb.from_user.id))["id"]
+    await db.set_user(pid, provider=callback_data.code, grp_extra="")
+    u = await db.get_user(pid)
+    await edit(cb, await _pick_text(u), kb.groups_kb(u["grp"], _prov(u)))
 
 
 @router.callback_query(kb.SetGroup.filter())
-async def set_group(cb: CallbackQuery, callback_data: kb.SetGroup):
-    if not G.is_group(callback_data.code):  # підроблена кнопка — ігноруємо
+async def set_group(cb: CallbackQuery, callback_data: kb.SetGroup, state: FSMContext):
+    prov, _, code = callback_data.code.rpartition("-")  # «cek-5.1» — кнопка каже й постачальника
+    if not G.is_group(code) or prov not in ("", *db.PROVIDERS):  # підроблена кнопка — ігноруємо
         await _ack(cb)
         return
-    G.register([callback_data.code])
+    G.register([code])
+    pid = (await db.place_target(cb.from_user.id))["id"]
     # обрав сам — інші черги будинку прибираємо; якщо обрав одну з черг свого будинку, сайт її не перепише
-    await db.set_user(cb.from_user.id, grp=callback_data.code, grp_extra="")
-    await db.kv_set(f"grp_pin:{cb.from_user.id}", "1")
-    await edit(cb, _menu_text(await db.get_user(cb.from_user.id)), kb.main_menu())
+    await db.set_user(pid, grp=code, grp_extra="", **({"provider": prov} if prov else {}))
+    await db.kv_set(f"grp_pin:{pid}", "1")
+    await state.clear()
+    await edit(cb, await _menu(cb.from_user.id), kb.main_menu())
 
 
 @router.callback_query(kb.Nav.filter(F.to == "menu"))
 async def menu(cb: CallbackQuery, state: FSMContext):
     await state.clear()
-    await edit(cb, _menu_text(await db.get_user(cb.from_user.id)), kb.main_menu())
+    await _me(cb)
+    await edit(cb, await _menu(cb.from_user.id), kb.main_menu())
 
 
 @router.callback_query(kb.Nav.filter(F.to == "groups"))
 async def groups(cb: CallbackQuery):
-    u = await db.get_user(cb.from_user.id)
-    await edit(cb, PICK_TEXT.format(prov=_pname(u)), kb.groups_kb(u["grp"], _prov(u), back=True))
+    u = await db.place_target(cb.from_user.id)
+    await edit(cb, await _pick_text(u), kb.groups_kb(u["grp"], _prov(u), back=True))
 
 
 async def _need_group(cb: CallbackQuery):
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     if not u["grp"]:
-        await edit(cb, PICK_TEXT.format(prov=_pname(u)), kb.groups_kb(None, _prov(u)))
+        await edit(cb, await _pick_text(u), kb.groups_kb(None, _prov(u)))
         return None
     return u
 
@@ -280,7 +343,7 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
     schedule = (await get_schedule_days(_prov(u)))[day]
     slots = schedule.groups.get(u["grp"])
     png = day_image(slots, now_h() if day == "today" else None, title, u["grp"])
-    text = f"🏢 {_pname(u)}\n" + day_text(u["grp"], slots, title)
+    text = await _whose(u) + f"🏢 {_pname(u)}\n" + day_text(u["grp"], slots, title)
     for g in db.user_groups(u)[1:]:  # інші черги будинку — текстом під картинкою першої
         text += "\n\n" + day_text(g, schedule.groups.get(g), title, grid=True)
     if em:  # графік показуємо завжди, але з попередженням, що під час екстрених він може не діяти
@@ -296,11 +359,11 @@ async def sched(cb: CallbackQuery, callback_data: kb.Nav):
     elif slots is None and schedule.source == "channel":
         text += CHANNEL_NOTE
     if png and caption_fits(text):
-        await edit_photo(cb, png, text, kb.sched_kb(day))
+        await edit_photo(cb, png, text, kb.sched_kb(day, **await _tabs(u)))
         return
     # без картинки (чи підпис задовгий для фото) — текстом, зі смужкою з квадратиків
     grid = day_text(u["grp"], slots, title, grid=True)
-    await edit(cb, text.replace(day_text(u["grp"], slots, title), grid, 1), kb.sched_kb(day))
+    await edit(cb, text.replace(day_text(u["grp"], slots, title), grid, 1), kb.sched_kb(day, **await _tabs(u)))
 
 
 def _crowd_line(stats: dict, chat: dict | None = None) -> str:
@@ -318,31 +381,36 @@ def _ago(ts: int) -> str:
 
 @router.callback_query(kb.Nav.filter(F.to == "now"))
 async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
-    if callback_data and callback_data.arg == "new":  # з пушу: пуш лишаємо, «Зараз» — окремим повідомленням
+    arg, pid = kb.split_place(callback_data.arg if callback_data else "", cb.from_user.id)
+    if arg == "new":  # з пушу: пуш лишаємо, «Зараз» — окремим повідомленням про адресу цього пуша
+        await db.place_open(cb.from_user.id, pid)
+
         async def edit(cb, text, markup):
             await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
             await _ack(cb)
     else:
         edit = globals()["edit"]
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     is_admin = cb.from_user.id in ADMIN_IDS
+    whose, tabs = await _whose(u), await _tabs(u)
+    tabs["dark"] = {x["id"] for x in tabs["places"] if x["id"] != u["id"] and await _dark(x)}
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
-        text = f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
-        await edit(cb, text, kb.now_kb(admin=is_admin, ask_dark="🔴" not in text))
+        text = whose + f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
+        await edit(cb, text, kb.now_kb(admin=is_admin, ask_dark="🔴" not in text, **tabs))
         return
     if not (u := await _need_group(cb)):
         return
     clock = datetime.now(TZ).strftime("%H:%M")
     grps = db.user_groups(u)
-    text = f"⚡ <b>{_pname(u)} · {'група' if len(grps) == 1 else 'групи'} {' + '.join(grps)}</b> · {clock}\n\n"
+    text = whose + f"⚡ <b>{_pname(u)} · {'група' if len(grps) == 1 else 'групи'} {' + '.join(grps)}</b> · {clock}\n\n"
     house = await house_block(u, ask=True)  # найточніше — що сайт ДТЕК каже саме про твій будинок
     if len(grps) == 1:
         if house:
             text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
         else:
             text += await verdict(u["grp"], _prov(u))
-        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin, ask_dark="🔴" not in text))
+        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin, ask_dark="🔴" not in text, **tabs))
         return
     # кілька черг будинку: кожна — однаковим коротким блоком; «у місті екстрені» — один раз унизу
     blocks, city = [], ""
@@ -354,7 +422,17 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     if city:
         text += f"\n\n{city}"
     await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin,
-                                       ask_dark="🔴" not in text))
+                                       ask_dark="🔴" not in text, **tabs))
+
+
+async def _dark(u: dict) -> bool:
+    """Чи темно за іншою адресою людини — позначка 🕯 на її кнопці."""
+    try:
+        sch = {day: d.groups for day, d in (await get_schedule_days(_prov(u))).items()}
+        return bool(u["grp"]) and (await dark_now(u, u["grp"], sch))[0]
+    except Exception:  # позначка — не привід зламати «Зараз»
+        log.exception("чи темно: %s", u["id"])
+        return False
 
 
 CITY_EM_LINE = "🚨 У Дніпрі екстрені"
@@ -418,7 +496,6 @@ async def svitlofor(cb: CallbackQuery):
     if cb.from_user.id not in ADMIN_IDS:
         await _ack(cb)
         return
-    u = await db.get_user(cb.from_user.id)
     if not (u := await _need_group(cb)):
         return
     grp, prov = u["grp"], _prov(u)
@@ -443,7 +520,7 @@ async def chats(cb: CallbackQuery):
     if not (u := await _need_group(cb)):
         return
     p, g = _prov(u), u["grp"]
-    head = f"💬 <b>Що пишуть про {_pname(u)} {g}</b> <i>(не перевірено)</i>\n\n"
+    head = await _whose(u) + f"💬 <b>Що пишуть про {_pname(u)} {g}</b> <i>(не перевірено)</i>\n\n"
     c = (await db.chat_stats(provider=p)).get(g)
     if c:
         head += f"За 30 хв пишуть (людей): 💡 «є» — {c.get('on', 0)}, 🕯 «нема» — {c.get('off', 0)}\n\n"
@@ -460,7 +537,7 @@ async def chats(cb: CallbackQuery):
                 f"<i>{escape(clean_chat_text(r['text'])[:120])}</i>"
             )
         text = head + "\n".join(lines)
-    await edit(cb, text[:4000], kb.simple_kb("chats"))
+    await edit(cb, text[:4000], kb.simple_kb("chats", **await _tabs(u)))
 
 
 def _street_label(street: str) -> str:
@@ -473,7 +550,7 @@ def _street_label(street: str) -> str:
 
 async def _need_place(cb: CallbackQuery) -> dict | None:
     """Людина з групою або з адресою будинку без черги; інакше — екран вибору групи."""
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     return u if _no_queue(u) else await _need_group(cb)
 
 
@@ -486,9 +563,9 @@ async def report_menu(cb: CallbackQuery):
     else:
         head = f"{_pname(u)} · група <b>{u['grp']}</b>"
         crowd = f"{_crowd_line(await db.report_stats(u['grp'], provider=_prov(u)))}\n\n"
-    text = (f"🙋 <b>Як у тебе зараз?</b> · {head}\n\n{crowd}"
+    text = (f"{await _whose(u)}🙋 <b>Як у тебе зараз?</b> · {head}\n\n{crowd}"
             "Нема світла — натисни, і я пошукаю причину й підкажу, що робити.")
-    await edit(cb, text, kb.report_kb())
+    await edit(cb, text, kb.report_kb(**await _tabs(u)))
 
 
 @router.callback_query(kb.Report.filter())
@@ -496,9 +573,9 @@ async def report(cb: CallbackQuery, callback_data: kb.Report):
     if not (u := await _need_place(cb)):
         return
     # без черги теж записуємо: звіт бачать сусіди з того самого будинку
-    await db.add_report(cb.from_user.id, u["grp"] or "", callback_data.status, _prov(u))
+    await db.add_report(u["id"], u["grp"] or "", callback_data.status, _prov(u))
     crowd = _crowd_line(await db.report_stats(u["grp"], provider=_prov(u))) if u["grp"] else ""
-    if card.on(u["id"]):
+    if await card.on(u["id"]):
         if callback_data.status == "off":
             await card.open_self(cb.bot, u["id"], None if _has_photo(cb) else cb.message.message_id)
             try:
@@ -512,14 +589,15 @@ async def report(cb: CallbackQuery, callback_data: kb.Report):
         text = f"🔎 <b>Чому нема світла</b> · {datetime.now(TZ):%H:%M}\n\n{d.text}" + (f"\n\n{crowd}" if crowd else "")
         await edit(cb, text, kb.diag_kb(d.ask))
         return
-    await edit(cb, f"✅ Дякую! Записав: {ICON[callback_data.status]}\n\n{crowd}".rstrip(), kb.report_kb())
+    await edit(cb, f"✅ Дякую! Записав: {ICON[callback_data.status]}\n\n{crowd}".rstrip(), kb.report_kb(**await _tabs(u)))
 
 
 @router.callback_query(kb.CardBtn.filter())
 async def card_button(cb: CallbackQuery, callback_data: kb.CardBtn):
     """Кнопки живої картки (card.py)."""
-    uid, a = cb.from_user.id, callback_data.a
-    u = await db.get_user(uid)
+    a, pid = kb.split_place(callback_data.a, cb.from_user.id)
+    u = await db.place_open(cb.from_user.id, pid)  # чужу чи видалену адресу не відкриє — буде перша
+    uid = u["id"]
     if a == "on":
         await db.add_report(uid, u["grp"] or "", "on", _prov(u))
         await card.said_on(cb.bot, uid)
@@ -541,7 +619,7 @@ async def stairs(cb: CallbackQuery, callback_data: kb.Stairs):
     if not (u := await _need_place(cb)):
         return
     if callback_data.v == "yes":
-        await db.del_report(cb.from_user.id)  # вибитий автомат — не відключення групи, сусідів не лякаємо
+        await db.del_report(u["id"])  # вибитий автомат — не відключення групи, сусідів не лякаємо
         await edit(cb, diagnose.FLAT_TEXT, kb.diag_kb(False))
         return
     url = cek_site.CEK_URL if _prov(u) == "cek" else dtek_site.PAGE_URL
@@ -553,18 +631,24 @@ SETTINGS_TEXT = "⚙️ <b>Налаштування</b>\n\nЗа скільки �
 
 @router.callback_query(kb.Nav.filter(F.to == "settings"))
 async def settings(cb: CallbackQuery):
-    await edit(cb, SETTINGS_TEXT, kb.settings_kb(await db.get_user(cb.from_user.id)))
+    await _me(cb)
+    await _settings(cb)
+
+
+async def _settings(cb: CallbackQuery, note: str = ""):
+    uid = cb.from_user.id
+    await edit(cb, SETTINGS_TEXT + note, kb.settings_kb(await db.get_user(uid), len(await db.places(uid))))
 
 
 @router.callback_query(kb.Notify.filter())
 async def notify(cb: CallbackQuery, callback_data: kb.Notify):
     u = await db.get_user(cb.from_user.id)
     if callback_data.value == 0:
-        on = not db.wants_push(u)
+        on = not (u["notify_on"] and not u.get("blocked"))
         await db.set_user(cb.from_user.id, notify_on=int(on), self_off=int(not on), blocked=0)
     else:
         await db.set_user(cb.from_user.id, notify_min=callback_data.value, notify_on=1, self_off=0, blocked=0)
-    await edit(cb, SETTINGS_TEXT, kb.settings_kb(await db.get_user(cb.from_user.id)))
+    await _settings(cb)
 
 
 @router.callback_query(kb.Toggle.filter(F.what.in_({"quiet", "digest"})))
@@ -572,7 +656,7 @@ async def toggle(cb: CallbackQuery, callback_data: kb.Toggle):
     """🌙 тихі години (вночі — лише аварія в самому будинку) і ☀️ ранкове зведення."""
     u = await db.get_user(cb.from_user.id)
     await db.set_user(cb.from_user.id, **{callback_data.what: 0 if u.get(callback_data.what) else 1})
-    await edit(cb, SETTINGS_TEXT, kb.settings_kb(await db.get_user(cb.from_user.id)))
+    await _settings(cb)
 
 
 NOTIF_TEXT = (
@@ -650,13 +734,14 @@ async def _twin_screen(cb: CallbackQuery, u: dict, page: int = 0):
     if current and page == 0:  # вибраний близнюк завжди першим, навіть далекий
         mine = [i for i in await twins.pick_list(street, num, prov, now, limit=10**6) if i[0] == current]
         items = (mine + [i for i in items if i[0] != current])[:TWIN_PICK_MAX]
-    await edit(cb, TWIN_TEXT if items else TWIN_TEXT + "\n\nПоки що поруч немає живих датчиків.",
+    whose = await _whose(u)
+    await edit(cb, whose + (TWIN_TEXT if items else TWIN_TEXT + "\n\nПоки що поруч немає живих датчиків."),
                kb.twin_pick_kb(items, current, page, more))
 
 
 @router.callback_query(kb.TwinPage.filter())
 async def twin_page(cb: CallbackQuery, callback_data: kb.TwinPage):
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     if not (u.get("street") and u.get("house")):
         await _ack(cb)
         return
@@ -665,9 +750,9 @@ async def twin_page(cb: CallbackQuery, callback_data: kb.TwinPage):
 
 @router.callback_query(kb.Nav.filter(F.to == "twin"))
 async def twin_menu(cb: CallbackQuery):
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     if not (u.get("street") and u.get("house")):
-        await edit(cb, SETTINGS_TEXT, kb.settings_kb(u))
+        await _settings(cb)
         return
     await _twin_screen(cb, u)
 
@@ -676,7 +761,7 @@ async def twin_menu(cb: CallbackQuery):
 async def twin_pick(cb: CallbackQuery, callback_data: kb.TwinPick):
     import twins
 
-    u = await db.get_user(cb.from_user.id)
+    u = await _me(cb)
     if not (u.get("street") and u.get("house")):
         await _ack(cb)
         return
@@ -712,7 +797,8 @@ ADDR_TEXT = (
     "щойно там аварія чи екстрене — пуш, до котрої години, і коли світло повернеться.\n\n"
     "✍️ Просто напиши свою адресу, напр. <i>Яворницького 3</i>. Можна лише вулицю — "
     "я покажу всі будинки на ній кнопками, лишиться обрати свій.\n"
-    "Або натисни <b>«📍 Надіслати геопозицію»</b> (з телефону, коли ти вдома).\n\n"
+    "Або натисни <b>«📍 Надіслати геопозицію»</b> (з телефону, коли ти на місці): покажу будинок і сусідні, "
+    "а ти обереш свій.\n\n"
     "🔒 Координати використовуються лише щоб знайти адресу (OpenStreetMap) і не зберігаються. "
     "Я зберігаю тільки вулицю й номер будинку — видалити можна в налаштуваннях."
 )
@@ -721,16 +807,18 @@ ADDR_TEXT = (
 @router.callback_query(kb.Nav.filter(F.to == "addr"))
 async def addr_start(cb: CallbackQuery, state: FSMContext):
     await state.set_state(Addr.waiting)
-    await cb.message.answer(ADDR_TEXT, reply_markup=kb.location_kb())
+    u = await db.place_target(cb.from_user.id)
+    await cb.message.answer(await _whose(u) + ADDR_TEXT, reply_markup=kb.location_kb())
     await _ack(cb)
 
 
 @router.callback_query(kb.Nav.filter(F.to == "addr_del"))
 async def addr_delete(cb: CallbackQuery):
-    await db.set_user(cb.from_user.id, street="", house="")
-    await db.kv_set(f"house:{cb.from_user.id}", "")
-    await db.kv_set(f"house_seen:{cb.from_user.id}", "")
-    await edit(cb, SETTINGS_TEXT + "\n\n🗑 Адресу видалено.", kb.settings_kb(await db.get_user(cb.from_user.id)))
+    pid = (await _me(cb))["id"]
+    await db.set_user(pid, street="", house="", addr_q="")
+    await db.kv_set(f"house:{pid}", "")
+    await db.kv_set(f"house_seen:{pid}", "")
+    await _settings(cb, "\n\n🗑 Адресу видалено.")
 
 
 @router.message(Addr.waiting, F.text == kb.CANCEL_BTN)
@@ -739,13 +827,30 @@ async def addr_delete(cb: CallbackQuery):
 async def addr_cancel(m: Message, state: FSMContext):
     await state.clear()
     await m.answer("Скасовано.", reply_markup=ReplyKeyboardRemove())
-    await m.answer(_menu_text(await db.get_user(m.from_user.id)), reply_markup=kb.main_menu())
+    u = await _me(m)
+    if db.is_set(u):
+        await m.answer(await _menu(m.from_user.id), reply_markup=kb.main_menu())
+    else:
+        await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(None, _prov(u)))
+
+
+@router.message(StateFilter(Addr), F.text == kb.GROUP_BTN)
+async def addr_skip(m: Message, state: FSMContext):
+    await state.clear()
+    u = await db.place_target(m.from_user.id)
+    await m.answer("Добре, без адреси. Додати її можна будь-коли в «⚙️ Налаштування».", reply_markup=ReplyKeyboardRemove())
+    await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
 
 
 @router.message(Addr.waiting, F.location)
 async def addr_location(m: Message, state: FSMContext):
-    try:
-        road, house, city = await reverse_geocode(m.location.latitude, m.location.longitude)
+    """Геопозиція -> найближчі будинки кнопками: телефон легко промахується на сусідній, тож завжди перепитуємо."""
+    lat, lon = m.location.latitude, m.location.longitude
+    if near := await asyncio.to_thread(nearby.houses, lat, lon):
+        await _ask_geo(m, state, near)
+        return
+    try:  # у своєму переліку координат поруч нічого — питаємо OpenStreetMap
+        road, house, city = await reverse_geocode(lat, lon)
     except (httpx.HTTPError, ValueError) as e:
         log.warning("reverse geocode failed: %r", e)
         await m.answer("Не вдалось визначити адресу за геопозицією 😕 Напиши її текстом, напр. <i>Яворницького 3</i>.")
@@ -759,7 +864,33 @@ async def addr_location(m: Message, state: FSMContext):
     if not house:
         await _street_only(m, state, road)
         return
-    await _addr_resolve(m, state, road, house)
+    await _ask_geo(m, state, [(road, house, None)])
+
+
+async def _ask_geo(m: Message, state: FSMContext, near: list[tuple[str, str, int | None]]):
+    street, num, _ = near[0]
+    await state.update_data(near=[[s, n] for s, n, _ in near])
+    await state.set_state(Addr.pick)
+    others = "Якщо ні, обери свій зі списку: це сусідні будинки." if len(near) > 1 else "Якщо ні, обери інший або напиши адресу."
+    await m.answer(f"📍 Схоже, це <b>{escape(street)}, {escape(num)}</b>. Правильно?\n\n"
+                   f"Геопозиція інколи показує на сусідів. {others}", reply_markup=kb.geo_kb(near))
+
+
+@router.callback_query(kb.GeoPick.filter())
+async def geo_pick(cb: CallbackQuery, callback_data: kb.GeoPick, state: FSMContext):
+    await _ack(cb)
+    near, i = (await state.get_data()).get("near") or [], callback_data.i
+    if i == -2 or not near or i >= len(near):
+        await state.set_state(Addr.waiting)
+        await edit(cb, "✍️ Напиши адресу, напр. <i>Яворницького 3</i>. Можна лише вулицю: покажу всі її будинки.", None)
+        return
+    street, num = near[max(i, 0)]
+    if i == -1:
+        await edit(cb, f"🏘 Інший будинок на <b>{escape(street)}</b>", None)
+        await _street_only(cb.message, state, street, uid=cb.from_user.id)
+        return
+    await edit(cb, f"📍 {escape(street)}, {escape(num)}", None)
+    await _addr_resolve(cb.message, state, street, num, uid=cb.from_user.id)
 
 
 OTHER_TOWN_TEXT = (
@@ -776,8 +907,8 @@ async def addr_text(m: Message, state: FSMContext):
         await db.log_addr_fail(m.text, "", "town", town, uid=m.from_user.id)
         await state.clear()
         await m.answer(OTHER_TOWN_TEXT.format(town=escape(town)), reply_markup=ReplyKeyboardRemove())
-        u = await db.get_user(m.from_user.id)
-        await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
+        u = await db.place_target(m.from_user.id)
+        await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
         return
     street, house = parse_text_address(m.text)
     if not street:
@@ -840,7 +971,7 @@ async def _offer_houses(m: Message, state: FSMContext, street: str, nums: list[s
                    reply_markup=kb.house_reply_kb(nums))
 
 
-async def _street_only(m: Message, state: FSMContext, street_q: str):
+async def _street_only(m: Message, state: FSMContext, street_q: str, uid: int | None = None):
     """Лише вулиця (текстом чи з геопозиції): одна — одразу будинки кнопками; кілька схожих — спершу вулиця."""
     opts = await _street_variants(street_q)
     if len(opts) == 1 and (nums := await street_houses(opts[0])):
@@ -852,7 +983,7 @@ async def _street_only(m: Message, state: FSMContext, street_q: str):
         await m.answer("Яку вулицю маєш на увазі?", reply_markup=kb.street_pick_kb(opts))
         return
     if not opts and await db.street_names():
-        await db.log_addr_fail(street_q, "", "street", uid=m.from_user.id)
+        await db.log_addr_fail(street_q, "", "street", uid=uid or m.from_user.id)
         await m.answer(f"Не знайшов вулицю «{escape(street_q)}» у переліку ДТЕК. Перевір назву й напиши ще раз "
                        "(напр. <i>просп. Яворницького</i>).")
         return
@@ -890,6 +1021,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     """Спершу довідник (dtek_streets / dtek_houses) — 0 запитів до сайту. Сайт ДТЕК — лише якщо будинку в
     довіднику немає і сайт не на паузі (після відмови — DTEK_BACKOFF_SEC тиші)."""
     uid = uid or m.from_user.id
+    pid = (await db.place_target(uid))["id"]  # яку з адрес людини ставимо
     res = await dtek_site.lookup_cached(street_q, house)
     local = bool(res and res.house)
     if not local and not await dtek_site.site_blocked():
@@ -906,13 +1038,13 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
         if cands:
             await state.clear()
             num = norm_house(house)
-            await db.set_user(uid, addr_q=f"{street_q}|{num}")
+            await db.set_user(pid, addr_q=f"{street_q}|{num}")
             await m.answer(
                 f"⏳ Сайт ДТЕК зараз не пускає бота. Адресу <b>{escape(cands[0])}, {escape(num)}</b> я запам'ятав: "
                 "щойно сайт відповість, сам знайду будинок, поставлю групу і напишу тобі.\n\n"
                 "Поки що можеш обрати групу вручну 👇", reply_markup=ReplyKeyboardRemove())
-            u = await db.get_user(uid)
-            await m.answer(PICK_TEXT.format(prov=_pname(u)), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
+            u = await db.get_user(pid)
+            await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(u["grp"], _prov(u)))
             return
         res = dtek_site.Lookup()  # вулиці немає в переліку ДТЕК — нижче попросимо перевірити назву
     if not res.street:
@@ -937,7 +1069,15 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
                        reply_markup=kb.street_pick_kb([alt, res.street]))
         return
     await state.clear()
-    await db.set_user(uid, addr_q="")  # адресу знайшли — більше не чекаємо сайт
+    if res.house and (same := next((x for x in await db.places(uid) if x["id"] != pid and x["house"] == res.house.num
+                                    and x["street"] == res.street), None)):
+        await db.place_current(uid)  # порожню нову адресу прибираємо
+        await m.answer(f"🏠 {escape(res.street)}, {escape(res.house.num)} у тебе вже є: <b>{escape(db.label(same))}</b>.",
+                       reply_markup=ReplyKeyboardRemove())
+        await m.answer(await _menu(uid), reply_markup=kb.main_menu())
+        return
+    if db.is_set(await db.get_user(pid)):
+        await db.set_user(pid, addr_q="")  # адресу знайшли — більше не чекаємо сайт
     if not res.house:
         await db.log_addr_fail(street_q, house, "house", res.street, uid=uid)
         if nums := await street_houses(res.street, near=house):  # номер не збігся — даємо обрати зі списку
@@ -951,29 +1091,31 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     if h.cek:  # сайт ДТЕК позначив будинок як ЦЕК
         cek_grp = dtek_site.cek_group(h)
         if cek_grp:
-            await db.set_user(uid, provider="cek", grp=cek_grp, grp_extra="", street="", house="")
+            await db.set_user(pid, provider="cek", grp=cek_grp, grp_extra="", street="", house="")
             await db.log_addr_ok(res.street, h.num, f"ЦЕК {cek_grp}")
             await m.answer(
                 f"🏠 {escape(res.street)}, {escape(h.num)}\nЗа даними сайту ДТЕК твій будинок обслуговує <b>ЦЕК</b> · "
                 f"група <b>{cek_grp}</b>. Поставив ЦЕК {cek_grp}.\n\nℹ️ Сповіщень саме по будинку для ЦЕК поки немає — "
                 "лише графік, аварії з каналів і те, що пишуть люди.", reply_markup=ReplyKeyboardRemove())
-            await m.answer(_menu_text(await db.get_user(uid)), reply_markup=kb.main_menu())
+            await m.answer(await _menu(uid), reply_markup=kb.main_menu())
         else:
             await m.answer(
                 f"🏠 {escape(res.street)}, {escape(h.num)}\nЗа даними сайту ДТЕК твій будинок обслуговує <b>ЦЕК</b>. "
                 "Обери групу ЦЕК вручну (є в рахунку за світло).", reply_markup=ReplyKeyboardRemove())
-            u = await db.get_user(uid)
-            await m.answer(PICK_TEXT.format(prov="ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
+            u = await db.get_user(pid)
+            await m.answer(await _pick_text(u, "ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
         return
     # будинок без черги — групу прибираємо: стежимо саме за будинком (за ним опитуємо його вулицю);
     # кілька черг (якому під'їзду яка — ДТЕК не каже) — стежимо за всіма
-    await db.set_user(uid, street=res.street, house=h.num, provider="dtek", **dtek_site.group_fields(h.groups))
+    first = not await db.places(uid)
+    await db.set_user(pid, street=res.street, house=h.num, provider="dtek", **dtek_site.group_fields(h.groups))
     await db.log_addr_ok(res.street, h.num, ", ".join(h.groups) or "без черги")
-    await db.kv_set(f"grp_pin:{uid}", "")
+    await db.kv_set(f"grp_pin:{pid}", "")
+    more = "\n\n💼 Є ще робота чи батьки? Додай їх адреси в «⚙️ Налаштування»." if first else ""
     grp_line = dtek_site.group_line(h.groups) or GRP_NONE_LINE
     if local:  # з довідника — черга відома, а чи є зараз світло, покаже найближча перевірка сайту
-        await db.kv_set(f"house:{uid}", "")
-        await db.kv_set(f"house_seen:{uid}", "")
+        await db.kv_set(f"house:{pid}", "")
+        await db.kv_set(f"house_seen:{pid}", "")
         wait = ("⏳ Сайт ДТЕК зараз не пускає бота — чи є світло в будинку, перевірю, щойно він відповість."
                 if await dtek_site.site_blocked() else
                 "ℹ️ Чи є зараз світло в будинку — перевіряю на сайті ДТЕК, за хвилину буде в «⚡ Зараз».")
@@ -982,17 +1124,17 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
             await db.kv_set("site_next_ts", str(int(time.time()) + 30))
         await m.answer(
             f"✅ <b>Знайшов!</b>\n🏠 {escape(res.street)}, {escape(h.num)}\n{grp_line}\n{wait}\n\n"
-            "Далі я стежу за твоїм будинком на сайті ДТЕК і напишу, щойно буде аварія, продовження чи світло повернеться.",
-            reply_markup=ReplyKeyboardRemove(),
+            "Далі я стежу за твоїм будинком на сайті ДТЕК і напишу, щойно буде аварія, продовження чи світло повернеться."
+            + more, reply_markup=ReplyKeyboardRemove(),
         )
-        await m.answer(_menu_text(await db.get_user(uid)), reply_markup=kb.main_menu())
+        await m.answer(await _menu(uid), reply_markup=kb.main_menu())
         return
     # одразу запам'ятовуємо поточний стан, щоб перша ж перевірка не дублювала те, що людина бачить зараз
-    await db.kv_set(f"house_seen:{uid}", json.dumps(
+    await db.kv_set(f"house_seen:{pid}", json.dumps(
         {"kind": h.kind, "reason": dtek_site.reason(h) if h.kind else "", "start": h.start, "end": h.end,
          "ts": int(time.time()), "groups": h.groups, "street": res.street, "num": h.num}, ensure_ascii=False))
     off = bool(h.kind) and h.kind != "schedule"
-    await db.kv_set(f"house:{uid}", json.dumps({"start": h.start, "end": h.end, "miss": 0}) if off else "")
+    await db.kv_set(f"house:{pid}", json.dumps({"start": h.start, "end": h.end, "miss": 0}) if off else "")
     if off:
         now_line = f"🔴 Зараз: {dtek_site.reason(h)}" + (f" до <b>{dtek_site.short_dt(h.end)}</b>" if h.end else "")
     elif h.kind == "schedule":
@@ -1002,10 +1144,10 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
     await m.answer(
         f"✅ <b>Знайшов!</b>\n🏠 {escape(res.street)}, {escape(h.num)}\n{grp_line}\n{now_line}\n\n"
         "Тепер я перевіряю твій будинок на сайті ДТЕК і напишу, щойно буде аварія, "
-        "продовження чи світло повернеться.",
+        "продовження чи світло повернеться." + more,
         reply_markup=ReplyKeyboardRemove(),
     )
-    await m.answer(_menu_text(await db.get_user(uid)), reply_markup=kb.main_menu())
+    await m.answer(await _menu(uid), reply_markup=kb.main_menu())
 
 
 async def _massif_alt(street_q: str, house: str, found_street: str) -> str | None:
@@ -1026,8 +1168,8 @@ async def _not_in_dtek(m: Message, uid: int, street: str, house: str):
         "Схоже, твій будинок обслуговує <b>ЦЕК</b>. Обери постачальника й групу вручну "
         "(вони є в рахунку за світло).", reply_markup=ReplyKeyboardRemove(),
     )
-    u = await db.get_user(uid)
-    await m.answer(PICK_TEXT.format(prov="ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
+    u = await db.place_target(uid)
+    await m.answer(await _pick_text(u, "ЦЕК"), reply_markup=kb.groups_kb(u["grp"], "cek"))
 
 
 @router.callback_query(kb.StreetPick.filter())
@@ -1123,3 +1265,8 @@ async def inline_lookup(q: InlineQuery):
             id="hint", title=hint, description="Черга відключень за адресою (Дніпро)",
             input_message_content=InputTextMessageContent(message_text=f"🔎 {escape(hint)}", parse_mode="HTML")))
     await q.answer(results, cache_time=300, is_personal=False, button=button)
+
+
+import places  # noqa: E402 — «📍 Мої адреси»; сам бере edit / _hello звідси, тому наприкінці
+
+router.include_router(places.router)

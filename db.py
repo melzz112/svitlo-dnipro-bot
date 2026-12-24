@@ -1,6 +1,7 @@
 import json
 import re
 import time
+from html import escape
 
 import aiosqlite
 
@@ -22,6 +23,22 @@ CREATE TABLE IF NOT EXISTS chat_msgs(
 CREATE TABLE IF NOT EXISTS alerts(
     key TEXT PRIMARY KEY, kind TEXT, grp TEXT, until TEXT, text TEXT, ts INTEGER, sent INTEGER DEFAULT 0
 );
+-- додаткові адреси людини (робота, батьки…); перша адреса живе в users. Усюди в коді адреса — це «людина» з id = -places.id:
+-- під цим id лежить її стан (house:, card:, house_seen: …), а кому писати, каже поле uid (див. перегляд spots)
+CREATE TABLE IF NOT EXISTS places(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid INTEGER NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    provider TEXT NOT NULL DEFAULT 'dtek',
+    grp TEXT,
+    grp_extra TEXT NOT NULL DEFAULT '',
+    street TEXT NOT NULL DEFAULT '',
+    house TEXT NOT NULL DEFAULT '',
+    addr_q TEXT NOT NULL DEFAULT '',
+    push INTEGER NOT NULL DEFAULT 1,
+    created INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS places_uid ON places(uid);
 CREATE TABLE IF NOT EXISTS sent(key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 -- останній стан кожного будинку на сайті ДТЕК (обхід усіх вулиць + перевірки вулиць підписників):
@@ -168,6 +185,9 @@ MIGRATIONS = [
     ("users", "grp_extra", "''"),
     ("users", "name", "''"),  # ім'я і нік з Telegram — лише для адмінки (admin.py)
     ("users", "username", "''"),
+    ("users", "label", "''"),  # назва першої адреси («🏠 Дім»); порожньо — «🏠 Дім»
+    ("users", "push", "1"),  # пуші саме по цій адресі (коли їх кілька); notify_on — усі сповіщення людини
+    ("users", "cur", "0"),  # яку адресу людина зараз дивиться: 0 — першу, інакше places.id
     ("users", "blocked", "0"),  # Telegram каже, що людина заблокувала бота; знімає /start. notify_on — лише її власний вибір
     ("users", "self_off", "0"),  # сповіщення вимкнула сама людина (0 при notify_on=0 — давній запис, причина невідома)
     ("dtek_houses", "grps", "''"),  # усі черги будинку через кому («13.1,17.1»); group_name — перша з них  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
@@ -188,10 +208,31 @@ async def init():
                 await db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind} DEFAULT {default}")
             except aiosqlite.OperationalError:
                 pass
+        await _spots_view(db)
         await db.commit()
         await _migrate_houses(db, old_houses)
         await _backfill_house_groups(db)
     await load_known_groups()
+
+
+PLACE_COLS = {"label": "", "provider": "dtek", "grp": None, "grp_extra": "", "street": "", "house": "", "addr_q": "",
+              "push": 1}  # своє в кожної адреси (і чисте значення), решта колонок users — самої людини
+
+
+async def _spots_view(db):
+    """spots — усі адреси всіх людей одним списком: рядок users + його додаткові адреси з налаштуваннями тієї ж людини.
+    id — адреса (людина або -places.id), uid — кому писати. Колонки users беремо з бази: їх додають міграції."""
+    async with db.execute("PRAGMA table_info(users)") as cur:
+        cols = [r[1] for r in await cur.fetchall() if r[1] != "id"]
+    extra = [f"{'p' if c in PLACE_COLS else 'u'}.{c}" for c in cols]
+    sql = (f"CREATE VIEW spots AS SELECT id, id AS uid, {', '.join(cols)} FROM users "
+           f"UNION ALL SELECT -p.id, p.uid, {', '.join(extra)} FROM places p JOIN users u ON u.id=p.uid")
+    async with db.execute("SELECT sql FROM sqlite_master WHERE name='spots'") as cur:
+        old = await cur.fetchone()
+    if old and old[0] == sql:
+        return  # база спільна з юзерботом: без потреби не прибираємо навіть на мить
+    await db.execute("DROP VIEW IF EXISTS spots")
+    await db.execute(sql)
 
 
 async def _backfill_house_groups(db):
@@ -279,13 +320,16 @@ def _chat_provider_sql(provider):
 
 # --- users ---
 async def get_user(uid):
-    rows = await _all("SELECT * FROM users WHERE id=?", (uid,))
+    """Людина з першою адресою (id > 0; немає — створюємо) або її додаткова адреса (id < 0; немає — None)."""
+    rows = await _all("SELECT * FROM spots WHERE id=?", (uid,))
     if rows:
         return rows[0]
+    if uid < 0:
+        return None
     now = int(time.time())
     await _exec("INSERT INTO users(id, created, seen) VALUES(?,?,?)", (uid, now, now))
-    return {"id": uid, "grp": None, "notify_on": 1, "notify_min": 15, "provider": "dtek", "street": "", "house": "",
-            "created": now, "seen": now}
+    return {"id": uid, "uid": uid, "grp": None, "notify_on": 1, "notify_min": 15, "provider": "dtek", "street": "",
+            "house": "", "created": now, "seen": now}
 
 
 _seen_cache: dict[int, float] = {}
@@ -314,14 +358,136 @@ async def bump(name: str, n: int = 1):
 
 
 async def set_user(uid, **fields):
-    await get_user(uid)
+    """uid < 0 — додаткова адреса: її поля пишемо в places, спільні (сповіщення, тихі години) — самій людині."""
+    u = await get_user(uid)
+    if not u:
+        return  # адресу вже видалили
     for k, v in fields.items():
-        await _exec(f"UPDATE users SET {k}=? WHERE id=?", (v, uid))
+        if uid < 0 and k in PLACE_COLS:
+            await _exec(f"UPDATE places SET {k}=? WHERE id=?", (v, -uid))
+        else:
+            await _exec(f"UPDATE users SET {k}=? WHERE id=?", (v, u["uid"]))
+
+
+# --- кілька адрес однієї людини ---
+MAX_PLACES = 6
+HOME = "🏠 Дім"
+PLACE_KEYS = ("house", "house_seen", "house_log", "housemsg", "twin_closed", "grp_pin", "card", "card_done")  # kv адреси
+
+
+def is_set(u: dict | None) -> bool:
+    """Адресу чи групу вже вказали (порожня — людина ще додає її або кинула на півдорозі)."""
+    return bool(u and (u.get("grp") or u.get("addr_q") or (u.get("street") and u.get("house"))))
+
+
+def label(u: dict) -> str:
+    return u.get("label") or HOME
+
+
+async def places(uid: int) -> list[dict]:
+    """Адреси людини, перша — з users. Порожніх немає."""
+    return [u for u in await _all("SELECT * FROM spots WHERE uid=? ORDER BY id<0, ABS(id)", (uid,)) if is_set(u)]
+
+
+async def place_target(uid: int) -> dict:
+    """Адреса, яку людина зараз дивиться чи додає (додає — ще порожня)."""
+    u = await get_user(uid)
+    return (await _own(uid, -u["cur"]) if u.get("cur") else None) or u
+
+
+async def _own(uid: int, pid: int) -> dict | None:
+    u = await get_user(pid) if pid < 0 else None
+    return u if u and u["uid"] == uid else None
+
+
+async def place_open(uid: int, pid: int) -> dict:
+    """Перейти на адресу pid (чужу чи видалену — на першу)."""
+    u = await _own(uid, pid) or await get_user(uid)
+    await _exec("UPDATE users SET cur=? WHERE id=?", (max(-u["id"], 0), uid))
+    return u
+
+
+async def place_current(uid: int) -> dict:
+    """Те саме для екранів: недодану адресу прибираємо й повертаємось до першої."""
+    u = await place_target(uid)
+    if u["id"] < 0 and not is_set(u):
+        await place_del(u["id"])
+        u = await get_user(uid)
+    return u
+
+
+async def place_add(uid: int, name: str) -> dict | None:
+    """Нова порожня адреса, одразу поточна. None — адрес уже MAX_PLACES."""
+    await place_current(uid)
+    have = await places(uid)
+    if len(have) >= MAX_PLACES:
+        return None
+    pid = await insert("INSERT INTO places(uid, label, created) VALUES(?,?,?)",
+                       (uid, free_label(name, [label(u) for u in have]), int(time.time())))
+    return await place_open(uid, -pid)
+
+
+def free_label(name: str, taken: list[str]) -> str:
+    """«🏠 Дім» зайнято -> «🏠 Дім 2»."""
+    n, out = 2, name
+    while out in taken:
+        out, n = f"{name} {n}", n + 1
+    return out
+
+
+async def place_del(pid: int):
+    """Прибрати адресу. Першу — разом з групою; її місце займає наступна (з усім своїм станом)."""
+    u = await get_user(pid)
+    if not u:
+        return
+    nxt = next((x for x in await places(u["uid"]) if x["id"] < 0), None) if pid > 0 else None
+    async with aiosqlite.connect(DB_PATH) as db:
+        for k in PLACE_KEYS:
+            await db.execute("DELETE FROM kv WHERE k=?", (f"{k}:{pid}",))
+        await db.execute("DELETE FROM reports WHERE user_id=?", (pid,))
+        if pid > 0:
+            vals = [nxt[c] for c in PLACE_COLS] if nxt else [*PLACE_COLS.values()]
+            await db.execute(f"UPDATE users SET {', '.join(f'{c}=?' for c in PLACE_COLS)} WHERE id=?", (*vals, pid))
+            if nxt:
+                for k in PLACE_KEYS:
+                    await db.execute("UPDATE kv SET k=? WHERE k=?", (f"{k}:{pid}", f"{k}:{nxt['id']}"))
+                await db.execute("UPDATE reports SET user_id=? WHERE user_id=?", (pid, nxt["id"]))
+        if gone := (pid if pid < 0 else nxt["id"] if nxt else 0):
+            await db.execute("DELETE FROM places WHERE id=?", (-gone,))
+        await db.execute("UPDATE users SET cur=0 WHERE id=?", (u["uid"],))
+        if not await (await db.execute("SELECT 1 FROM places WHERE uid=?", (u["uid"],))).fetchone():
+            await db.execute("UPDATE users SET push=1 WHERE id=?", (u["uid"],))  # одна адреса — окремого вимикача вже немає
+        await db.commit()
+
+
+async def place_header(u: dict, grp: str | None = None, text: str = "") -> str:
+    """Перший рядок пуша: про яку адресу мова. Одна адреса — порожньо. grp — пуш про групу: усі адреси людини в ній
+    (крім тих, про чий будинок уже є точніші дані). text — сам пуш: вулицю, яка в ньому вже є, не повторюємо."""
+    all_ = await places(u["uid"])
+    if len(all_) < 2:
+        return ""
+    if grp:
+        prov = u.get("provider") or "dtek"
+        same = [x for x in all_ if grp in user_groups(x) and (x.get("provider") or "dtek") == prov
+                and (x["id"] == u["id"] or not await kv_get(f"house:{x['id']}"))]
+        if len(same) > 1:
+            return f"<b>{escape(', '.join(label(x) for x in same))}</b>\n"
+    where = f" · {escape(u['street'])}, {escape(u['house'])}" if u.get("street") and u.get("house") else ""
+    return f"<b>{escape(label(u))}</b>{'' if u.get('street') and escape(u['street']) in text else where}\n"
+
+
+def once(users: list[dict], seen: set | None = None):
+    """По одній адресі на людину: дім і робота в одній групі — один пуш, а не два."""
+    seen = set() if seen is None else seen
+    for u in users:
+        if u["uid"] not in seen:
+            seen.add(u["uid"])
+            yield u
 
 
 def wants_push(u: dict) -> bool:
-    """Чи слати людині сповіщення: не вимкнула їх сама і не заблокувала бота."""
-    return bool(u.get("notify_on", 1)) and not u.get("blocked")
+    """Чи слати сповіщення по цій адресі: людина не вимкнула всі чи саме ці й не заблокувала бота."""
+    return bool(u.get("notify_on", 1)) and bool(u.get("push", 1)) and not u.get("blocked")
 
 
 def user_groups(u: dict) -> list[str]:
@@ -331,17 +497,17 @@ def user_groups(u: dict) -> list[str]:
 
 
 async def users_with_group():
-    return await _all("SELECT * FROM users WHERE grp IS NOT NULL")
+    return await _all("SELECT * FROM spots WHERE grp IS NOT NULL ORDER BY id<0, ABS(id)")
 
 
 async def users_with_address():
     """Абоненти ДТЕК, які вказали адресу, — за їх будинками стежимо на сайті ДТЕК."""
-    return await _all("SELECT * FROM users WHERE street!='' AND house!='' AND provider='dtek'")
+    return await _all("SELECT * FROM spots WHERE street!='' AND house!='' AND provider='dtek' ORDER BY id<0, ABS(id)")
 
 
 async def users_addr_pending():
     """Адреса чекає на сайт ДТЕК: [{"id", "addr_q": "березинська|45", ...}]."""
-    return await _all("SELECT * FROM users WHERE addr_q!=''")
+    return await _all("SELECT * FROM spots WHERE addr_q!=''")
 
 
 # --- довідник вулиць і будинків сайту ДТЕК (адреса знаходиться за 0 запитів до сайту) ---
@@ -549,8 +715,8 @@ async def addr_fails(limit: int = 10) -> list[dict]:
 
 
 async def users_in_group(operator: str, grp: str) -> list[dict]:
-    return await _all("SELECT * FROM users WHERE (grp=? OR ','||grp_extra||',' LIKE '%,'||?||',%') "
-                      "AND COALESCE(provider,'dtek')=? AND notify_on=1 AND blocked=0", (grp, grp, operator))
+    return await _all("SELECT * FROM spots WHERE (grp=? OR ','||grp_extra||',' LIKE '%,'||?||',%') "
+                      "AND COALESCE(provider,'dtek')=? AND notify_on=1 AND push=1 AND blocked=0 ORDER BY id<0, ABS(id)", (grp, grp, operator))
 
 
 # --- аварії по чергах: одне зведене сповіщення групі на (черга, причина, кінець) ---
@@ -691,8 +857,8 @@ async def own_report(uid: int, max_age: int) -> tuple[str, int] | None:
 
 async def house_reports(street: str, house: str, exclude: int, minutes: int = 60) -> dict[str, int]:
     """Що відмітили інші люди з того самого будинку: {"on": n, "off": n}."""
-    rows = await _all("SELECT r.status, COUNT(*) c FROM reports r JOIN users u ON u.id=r.user_id "
-                      "WHERE u.street=? AND u.house=? AND u.id!=? AND r.ts>=? GROUP BY r.status",
+    rows = await _all("SELECT r.status, COUNT(*) c FROM reports r JOIN spots u ON u.id=r.user_id "
+                      "WHERE u.street=? AND u.house=? AND u.uid!=COALESCE((SELECT uid FROM spots WHERE id=?), 0) AND r.ts>=? GROUP BY r.status",
                       (street, house, exclude, int(time.time()) - minutes * 60))
     return {r["status"]: r["c"] for r in rows}
 

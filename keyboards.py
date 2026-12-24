@@ -108,6 +108,41 @@ class TwinVote(CallbackData, prefix="tw"):
     v: str  # off — теж нема, on — у мене є, away — не вдома; під пушем: has — у мене є світло, none — ще нема
 
 
+class Place(CallbackData, prefix="plc"):
+    """Кілька адрес: a — now | sched | report | chats (той самий екран для іншої адреси) або дія в «📍 Мої адреси» (places.py)."""
+    a: str
+    p: int = 0  # 0 — перша адреса, інакше places.id
+    v: str = ""
+
+
+def pnum(pid: int) -> int:
+    """id адреси (людина або -places.id) -> число для кнопки."""
+    return max(-pid, 0)
+
+
+def with_place(a: str, pid: int) -> str:
+    """Дія кнопки картки разом з адресою: «on» — перша, «on~12» — додаткова (старі кнопки без адреси теж працюють)."""
+    return f"{a}~{-pid}" if pid < 0 else a
+
+
+def split_place(a: str, uid: int) -> tuple[str, int]:
+    a, _, n = a.partition("~")
+    return a, -int(n) if n.isdigit() else uid
+
+
+def _tabs(b: InlineKeyboardBuilder, places: list[dict], cur: int, a: str, dark: set[int] = frozenset()) -> list[int]:
+    """Перемикач адрес угорі екрана -> розкладка рядів. Одна адреса — перемикача немає."""
+    from db import label
+
+    if len(places) < 2:
+        return []
+    for u in places:
+        name = label(u)[:24] + (" 🕯" if u["id"] in dark else "")
+        b.button(text=f"• {name} •" if u["id"] == cur else name, callback_data=Place(a=a, p=pnum(u["id"])))
+    per = 2 if len(places) in (2, 4) else 3
+    return [min(per, len(places) - i) for i in range(0, len(places), per)]
+
+
 def twin_poll_kb(event: str):
     b = InlineKeyboardBuilder()
     ev = event.replace(":", "@")
@@ -167,10 +202,11 @@ def _back(b: InlineKeyboardBuilder):
     b.button(text="⬅️ Меню", callback_data=Nav(to="menu"))
 
 
-def main_menu():
+def main_menu(pid: int | None = None):
+    """pid — меню під пушем про конкретну адресу людини, у якої їх кілька: «Зараз» і «Графік» — саме її."""
     b = InlineKeyboardBuilder()
-    b.button(text="⚡ Зараз", callback_data=Nav(to="now"))
-    b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today"))
+    b.button(text="⚡ Зараз", callback_data=Nav(to="now") if pid is None else Place(a="now", p=pnum(pid)))
+    b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today") if pid is None else Place(a="sched", p=pnum(pid)))
     b.button(text="💬 Що пишуть у чатах", callback_data=Nav(to="chats"))
     b.button(text="🙋 У мене є / нема світла", callback_data=Nav(to="report"))
     b.button(text="⚙️ Налаштування", callback_data=Nav(to="settings"))
@@ -186,7 +222,8 @@ def groups_kb(current: str | None, provider: str = "dtek", groups: list[str] | N
     for code, name in (("dtek", "ДТЕК"), ("cek", "ЦЕК")):
         b.button(text=f"✅ {name}" if code == provider else name, callback_data=SetProvider(code=code))
     for g in codes:
-        b.button(text=f"✅ {g}" if g == current else g, callback_data=SetGroup(code=g))
+        # ЦЕК — разом з номером: екран «твій будинок обслуговує ЦЕК» показує ці кнопки людині, в якої в базі ще ДТЕК
+        b.button(text=f"✅ {g}" if g == current else g, callback_data=SetGroup(code=f"cek-{g}" if provider == "cek" else g))
     b.button(text="📍 Не знаю групу — визначити за адресою", callback_data=Nav(to="addr"))
     back = bool(current) if back is None else back
     if back:
@@ -195,34 +232,57 @@ def groups_kb(current: str | None, provider: str = "dtek", groups: list[str] | N
     return b.as_markup()
 
 
-def location_kb():
-    """Звичайна (не inline) клавіатура: лише вона вміє попросити геопозицію."""
+def location_kb(new: bool = False):
+    """Звичайна (не inline) клавіатура: лише вона вміє попросити геопозицію. new — людина щойно прийшла:
+    скасовувати нічого, натомість можна обрати групу без адреси."""
     return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=LOCATION_BTN, request_location=True)], [KeyboardButton(text=CANCEL_BTN)]],
+        keyboard=[[KeyboardButton(text=LOCATION_BTN, request_location=True)],
+                  [KeyboardButton(text=GROUP_BTN if new else CANCEL_BTN)]],
         resize_keyboard=True, one_time_keyboard=True, input_field_placeholder="напиши вулицю або адресу: Яворницького 3",
     )
 
 
 LOCATION_BTN = "📍 Надіслати геопозицію"
 CANCEL_BTN = "❌ Скасувати"
+GROUP_BTN = "🔢 Без адреси, оберу групу"
 
 
-def sched_kb(day: str):
+class GeoPick(CallbackData, prefix="geo"):
+    i: int  # номер будинку поруч (перелік — у стані FSM); -1 — інший будинок на цій вулиці, -2 — напишу адресу
+
+
+def geo_kb(near: list[tuple[str, str, int | None]]):
+    """Після геопозиції: найближчий будинок — «так, це він», далі сусідні з відстанню."""
     b = InlineKeyboardBuilder()
+    street, num, _ = near[0]
+    b.button(text=f"✅ Так, {street}, {num}"[:60], callback_data=GeoPick(i=0))
+    for i, (st, n, m) in enumerate(near[1:], 1):
+        b.button(text=f"{f'{st}, {n}'[:48]}{_dist(m)}", callback_data=GeoPick(i=i))
+    b.button(text=f"🏘 Інший будинок: {street}"[:60], callback_data=GeoPick(i=-1))
+    b.button(text="✍️ Напишу адресу", callback_data=GeoPick(i=-2))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def sched_kb(day: str, places: list[dict] = (), cur: int = 0):
+    b = InlineKeyboardBuilder()
+    rows = _tabs(b, places, cur, "sched")
     b.button(text="• Сьогодні •" if day == "today" else "Сьогодні", callback_data=Nav(to="sched", arg="today"))
     b.button(text="• Завтра •" if day == "tomorrow" else "Завтра", callback_data=Nav(to="sched", arg="tomorrow"))
     b.button(text="🔄 Оновити", callback_data=Nav(to="sched", arg=day + "-r"))
     _back(b)
-    b.adjust(2, 2)
+    b.adjust(*rows, 2, 2)
     return b.as_markup()
 
 
-def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False, ask_dark: bool = False):
+def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False, ask_dark: bool = False,
+           places: list[dict] = (), cur: int = 0, dark: set[int] = frozenset()):
     """outages — скільки адрес групи зараз без світла: тоді кнопка зі списком вулиць і будинків.
     Список [(група, к-сть)] — будинок з кількома чергами: кнопка на кожну групу, де є адреси без світла."""
     multi = isinstance(outages, list)
     shown = [(g, n) for g, n in (outages if multi else [("", outages)]) if n]
     b = InlineKeyboardBuilder()
+    tabs = _tabs(b, places, cur, "now", dark)
     b.button(text="🔄 Оновити", callback_data=Nav(to="now"))
     b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today"))
     for i, (g, n) in enumerate(shown):
@@ -236,23 +296,27 @@ def now_kb(outages: int | list[tuple[str, int]] = 0, admin: bool = False, ask_da
     if admin:
         b.button(text="🚦 Світлофор групи", callback_data=Nav(to="svitlofor"))
     _back(b)
-    b.adjust(2, *([len(shown)] if shown else []), *([1] if ask_dark else []), *([1] if admin else []), 1)
+    b.adjust(*tabs, 2, *([len(shown)] if shown else []), *([1] if ask_dark else []), *([1] if admin else []), 1)
     return b.as_markup()
 
 
-def simple_kb(refresh_to: str):
+def simple_kb(refresh_to: str, places: list[dict] = (), cur: int = 0):
     b = InlineKeyboardBuilder()
+    tabs = _tabs(b, places, cur, refresh_to)
     b.button(text="🔄 Оновити", callback_data=Nav(to=refresh_to))
     _back(b)
+    if tabs:
+        b.adjust(*tabs, 2)
     return b.as_markup()
 
 
-def report_kb():
+def report_kb(places: list[dict] = (), cur: int = 0):
     b = InlineKeyboardBuilder()
+    tabs = _tabs(b, places, cur, "report")
     b.button(text="💡 Є світло", callback_data=Report(status="on"))
     b.button(text="🕯 Нема світла", callback_data=Report(status="off"))
     _back(b)
-    b.adjust(2, 1)
+    b.adjust(*tabs, 2, 1)
     return b.as_markup()
 
 
@@ -270,33 +334,42 @@ def diag_kb(ask: bool):
 
 
 class CardBtn(CallbackData, prefix="crd"):
-    a: str  # on | more | yes | no | still
+    a: str  # on | more | yes | no | still; додаткова адреса — «on~12» (with_place)
 
 
-def card_kb(fresh: bool, more: bool, ask: bool, claim: str, url: str | None, name: str):
-    """Під живою карткою. fresh — щойно відкрита не самою людиною: «у мене є», а не «уже дали»."""
+def _now_new(pid: int) -> Nav:
+    """«⚡ Зараз» під пушем: нове повідомлення про адресу цього пуша."""
+    return Nav(to="now", arg=with_place("new", pid))
+
+
+def card_kb(fresh: bool, more: bool, ask: bool, claim: str, url: str | None, name: str, pid: int = 0):
+    """Під живою карткою. fresh — щойно відкрита не самою людиною: «у мене є», а не «уже дали». pid — чия адреса."""
     b, rows = InlineKeyboardBuilder(), []
+
+    def act(a):
+        return CardBtn(a=with_place(a, pid))
+
     if ask:
-        b.button(text="💡 Так, у них є", callback_data=CardBtn(a="yes"))
-        b.button(text="🕯 Ні, теж нема", callback_data=CardBtn(a="no"))
+        b.button(text="💡 Так, у них є", callback_data=act("yes"))
+        b.button(text="🕯 Ні, теж нема", callback_data=act("no"))
         rows.append(2)
     if claim:
         b.button(text="📋 Скопіювати текст заявки", copy_text=CopyTextButton(text=claim))
         b.button(text=f"🌐 Сайт {name}", url=url)
         rows += [1, 1]
-    b.button(text="💡 У мене є світло" if fresh else "💡 Уже дали", callback_data=CardBtn(a="on"))
-    b.button(text="Згорнути" if more else "Чому нема світла?", callback_data=CardBtn(a="more"))
+    b.button(text="💡 У мене є світло" if fresh else "💡 Уже дали", callback_data=act("on"))
+    b.button(text="Згорнути" if more else "Чому нема світла?", callback_data=act("more"))
     rows.append(2 if more else 1)
     if more:
-        b.button(text="⚡ Зараз", callback_data=Nav(to="now", arg="new"))
+        b.button(text="⚡ Зараз", callback_data=_now_new(pid))
     b.adjust(*rows, 1)
     return b.as_markup()
 
 
-def card_on_kb():
+def card_on_kb(pid: int = 0):
     b = InlineKeyboardBuilder()
-    b.button(text="🕯 У мене ще нема", callback_data=CardBtn(a="still"))
-    b.button(text="⚡ Зараз", callback_data=Nav(to="now", arg="new"))
+    b.button(text="🕯 У мене ще нема", callback_data=CardBtn(a=with_place("still", pid)))
+    b.button(text="⚡ Зараз", callback_data=_now_new(pid))
     b.adjust(1)
     return b.as_markup()
 
@@ -352,11 +425,15 @@ def push_on_kb():
     return b.as_markup()
 
 
-def settings_kb(user: dict):
+def settings_kb(user: dict, places: int = 1):
+    """places — скільки адрес у людини: кілька — група, адреса й близнюк кожної живуть у «📍 Мої адреси»."""
     b = InlineKeyboardBuilder()
     prov = "ЦЕК" if user.get("provider") == "cek" else "ДТЕК"
     grp = user["grp"] or ("без черги" if user.get("street") and user.get("house") else "—")
-    b.button(text=f"🔢 {prov} · група {grp}", callback_data=Nav(to="groups"))
+    if places > 1:
+        b.button(text=f"📍 Мої адреси ({places})", callback_data=Place(a="list"))
+    else:
+        b.button(text=f"🔢 {prov} · група {grp}", callback_data=Nav(to="groups"))
     b.button(
         text="🔔 Сповіщення: увімк" if user["notify_on"] and not user.get("blocked") else "🔕 Сповіщення: вимк",
         callback_data=Notify(value=0),
@@ -372,6 +449,10 @@ def settings_kb(user: dict):
              callback_data=Toggle(what="digest"))
     b.button(text="🎛 Які сповіщення надсилати", callback_data=Nav(to="notif"))
     rows = [1, 1, 4, 1, 1, 1]
+    if places > 1:
+        _back(b)
+        b.adjust(*rows, 1)
+        return b.as_markup()
     if user.get("street") and user.get("house"):
         b.button(text=f"📍 {user['street']}, {user['house']}"[:60], callback_data=Nav(to="addr"))
         b.button(text="🔗 Мій датчик-близнюк", callback_data=Nav(to="twin"))
@@ -379,6 +460,9 @@ def settings_kb(user: dict):
         rows += [1, 1, 1]
     else:
         b.button(text="📍 Вказати адресу — сповіщення по будинку", callback_data=Nav(to="addr"))
+        rows += [1]
+    if grp != "—":
+        b.button(text="➕ Ще одна адреса: робота, батьки…", callback_data=Place(a="new"))
         rows += [1]
     _back(b)
     b.adjust(*rows, 1)

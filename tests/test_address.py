@@ -396,7 +396,8 @@ class DialogTests(DbCase):
         await self.state.set_state(handlers.Addr.waiting)
         loc = type("L", (), {"latitude": 48.46, "longitude": 35.04})()
         m = FakeMsg(location=loc)
-        with patch.object(handlers, "reverse_geocode", AsyncMock(return_value=("Соколина вулиця", None, "Дніпро"))):
+        with patch.object(handlers, "reverse_geocode", AsyncMock(return_value=("Соколина вулиця", None, "Дніпро"))), \
+                patch.object(handlers.nearby, "houses", return_value=[]):  # поруч у довіднику порожньо — питаємо Nominatim
             await handlers.addr_location(m, self.state)
         self.assertEqual(await self.state.get_state(), handlers.Addr.house.state)
         self.assertIn("номер будинку", m.answers[-1][0])
