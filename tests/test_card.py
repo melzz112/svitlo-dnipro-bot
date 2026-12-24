@@ -194,6 +194,45 @@ class SoundTests(CardCase):
         self.assertTrue(await self.on("crowd"))  # друге «дали» — вже не новина
         self.assertEqual(len(self.sent()), 2)
 
+    async def crowd_on(self):
+        """Чати: 5 людей «дали», 1 «нема» — «почали вмикати» (partial)."""
+        for i in range(6):
+            await db.add_chat_msg("чат", "дали" if i < 5 else "нема", None, "on" if i < 5 else "off", [G1], who=f"p{i}")
+        await db.kv_set(f"crowd:{G1}", "off")
+        with patch.object(notifier, "get_schedule", AsyncMock(return_value={"today": {}})):
+            await notifier.crowd_check(self.bot)
+
+    async def test_people_writing_after_the_sensor_do_not_ring_again(self):
+        """23.12: датчик-близнюк «дали» о 19:13, о 19:17 чати «почали вмикати» — другий пуш про те саме."""
+        await self.house_off(at(90))
+        await notifier.house_push(self.bot, 1, "x", "on", src="twin")
+        await db.kv_set("house:1", "")
+        n = len(self.sent())
+        await self.crowd_on()
+        self.assertEqual(self.sent()[n:], [])
+
+    async def test_late_on_is_not_news_either(self):
+        """Чати чи датчики групи доганяють і за годину — нового відключення не було, тож мовчимо."""
+        await self.off()
+        await self.on()
+        done = json.loads(await db.kv_get("card_done:1"))
+        await db.kv_set("card_done:1", json.dumps({**done, "ts": done["ts"] - 3600}))
+        n = len(self.sent())
+        self.assertTrue(await self.on("crowd"))
+        self.assertTrue(await card.group_event(self.bot, self.u, G1, "partial", "crowd"))
+        self.assertEqual(len(self.sent()), n)
+
+    async def test_on_after_an_outage_without_a_card_is_news(self):
+        """«Погасло» не показали (вимкнено / тихі години) — попереднє «дали» вже не рахується."""
+        await self.off()
+        await self.on()
+        await db.set_user(1, mute="off")
+        self.u = await db.get_user(1)
+        done = json.loads(await db.kv_get("card_done:1"))
+        await db.kv_set("card_done:1", json.dumps({**done, "ts": done["ts"] - 3600}))
+        await self.off()
+        self.assertFalse(await self.on())
+
     async def test_house_off_by_dtek_is_not_closed_by_group(self):
         await self.house_off(at(90))
         self.assertTrue(await self.on())

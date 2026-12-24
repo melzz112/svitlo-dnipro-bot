@@ -33,7 +33,8 @@ SHIFT_CHECKS = 2  # …і тримається стільки перевірок
 EVERY_SEC = 55
 BATCH = 40  # карток за один такт (15 с): решта — наступного, щоб не затримати термінові пуші
 EDIT_FAILS = 3  # повідомлення видалили — далі не правимо
-QUIET_AFTER_ON_SEC = 30 * 60  # «дали» вже сказали: інші джерела про те саме мовчать
+QUIET_AFTER_ON_SEC = 30 * 60  # людина щойно сказала «є»: «погасло» з інших джерел ще мовчить
+KNOWN_ON_SEC = 6 * 3600  # «дали» вже сказали, нового відключення не було: інші джерела про те саме мовчать
 SELF_ON_SEC = 6 * 3600  # людина сама сказала «є» — «дали» по групі їй не новина
 NEW_SEC = 30 * 60
 OVERDUE_CLAIM_SEC = 3600
@@ -362,6 +363,18 @@ async def _said_on_lately(uid: int, sec: int) -> bool:
     return d.get("by") == "self" and time.time() - d["ts"] < sec
 
 
+async def _knows_on(uid: int) -> bool:
+    """Про «дали» людина вже знає (від будь-якого джерела чи сама сказала). Датчик-близнюк бачить світло першим,
+    чати й датчики групи доганяють за хвилини чи й годину — це те саме «дали», а не новина."""
+    return time.time() - (await _done(uid)).get("ts", 0) < KNOWN_ON_SEC
+
+
+async def _off_unseen(uid: int):
+    """Відключення було, а картки людина не отримала (вимкнено, тихі години) — попереднє «дали» вже не про нього."""
+    if not await _get(uid):
+        await db.kv_set(f"card_done:{uid}", "")
+
+
 async def _old_way(uid: int) -> bool:
     """Про це відключення будинку вже є повідомлення старого виду (до ввімкнення картки) — доживає по-старому."""
     return bool(await db.kv_get(f"house:{uid}") and await db.kv_get(f"housemsg:{uid}"))
@@ -375,14 +388,15 @@ async def group_event(bot, u: dict, grp: str, what: str, src: str) -> bool:
     async with _LOCK:
         rec = await _get(uid)
         if what == "partial":
-            return bool(rec)
+            return bool(rec) or await _knows_on(uid)
         if what == "off":
             if rec["scope"] == "district" if rec else (
                     not await _said_on_lately(uid, QUIET_AFTER_ON_SEC) and not await _old_way(uid)):
                 await _open(bot, u, "group", src, grp)
+                await _off_unseen(uid)
             return True
         if rec is None:
-            return time.time() - (await _done(uid)).get("ts", 0) < QUIET_AFTER_ON_SEC or await _said_on_lately(uid, SELF_ON_SEC)
+            return await _knows_on(uid)
         if rec["scope"] == "district":  # район вирішують датчики поруч, а не вся група
             await _district_step(bot, u, rec)
         elif rec["scope"] != "house":  # у будинку людини відключення своє — його закриє будинок
@@ -400,7 +414,7 @@ async def house_event(bot, uid: int, mode: str, src: str, event: str | None = No
             if rec:
                 await _close(bot, u, rec, src)
                 return True
-            return time.time() - (await _done(uid)).get("ts", 0) < QUIET_AFTER_ON_SEC or await _said_on_lately(uid, SELF_ON_SEC)
+            return await _knows_on(uid)
         if rec is None and await _said_on_lately(uid, SELF_ON_SEC if mode == "upd" else QUIET_AFTER_ON_SEC):
             return True
         if rec is None and mode == "upd" and await _old_way(uid):
@@ -408,6 +422,7 @@ async def house_event(bot, uid: int, mode: str, src: str, event: str | None = No
         house = json.loads(await db.kv_get(f"house:{uid}") or "null") or {}
         start = int(event.rpartition(":")[2]) if event else dtek_site.dt_ts(house.get("start") or "")
         await _open(bot, u, "house", src, start=start, event=event)
+        await _off_unseen(uid)
         return True
 
 

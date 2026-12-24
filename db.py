@@ -134,6 +134,15 @@ CREATE TABLE IF NOT EXISTS slot_facts(
     PRIMARY KEY(provider, grp, start_ts)
 );
 CREATE INDEX IF NOT EXISTS house_outages_end ON house_outages(end_ts);
+-- розсилки адміна (admin.py): status draft -> run -> done | stop; broadcast_to.st: '' — у черзі, sent | blocked | failed
+CREATE TABLE IF NOT EXISTS broadcasts(
+    id INTEGER PRIMARY KEY AUTOINCREMENT, admin INTEGER NOT NULL, msg_id INTEGER NOT NULL, aud TEXT NOT NULL DEFAULT 'all',
+    btn_text TEXT NOT NULL DEFAULT '', btn_url TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft',
+    panel_id INTEGER, created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS broadcast_to(
+    bid INTEGER NOT NULL, uid INTEGER NOT NULL, st TEXT NOT NULL DEFAULT '', PRIMARY KEY(bid, uid)
+);
 """
 
 # (таблиця, колонка, default) — додаються до існуючої БД
@@ -157,6 +166,8 @@ MIGRATIONS = [
     ("users", "digest", "0"),
     # інші черги будинку через кому: у ~7% будинків на сайті ДТЕК 2–3 черги, і хто в якій — ДТЕК не каже
     ("users", "grp_extra", "''"),
+    ("users", "name", "''"),  # ім'я і нік з Telegram — лише для адмінки (admin.py)
+    ("users", "username", "''"),
     ("users", "blocked", "0"),  # Telegram каже, що людина заблокувала бота; знімає /start. notify_on — лише її власний вибір
     ("users", "self_off", "0"),  # сповіщення вимкнула сама людина (0 при notify_on=0 — давній запис, причина невідома)
     ("dtek_houses", "grps", "''"),  # усі черги будинку через кому («13.1,17.1»); group_name — перша з них  # ранкове зведення одним повідомленням  # «вулиця|будинок», поки сайт ДТЕК не відповідав — знайдемо при першій успішній перевірці
@@ -234,6 +245,26 @@ async def _exec(sql, args=()):
         await db.commit()
 
 
+async def insert(sql, args=()) -> int:
+    """INSERT -> id нового рядка."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute(sql, args)
+        await db.commit()
+        return cur.lastrowid
+
+
+async def broadcast_start(bid: int, uids: list[int]) -> bool:
+    """Чернетка -> черга відправки, однією транзакцією. False — її вже запустили (подвійне натискання)."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("UPDATE broadcasts SET status='run', created=? WHERE id=? AND status='draft'",
+                               (int(time.time()), bid))
+        if cur.rowcount != 1:
+            return False
+        await db.executemany("INSERT OR IGNORE INTO broadcast_to(bid, uid) VALUES(?,?)", [(bid, u) for u in uids])
+        await db.commit()
+        return True
+
+
 async def _all(sql, args=()):
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -260,14 +291,16 @@ async def get_user(uid):
 _seen_cache: dict[int, float] = {}
 
 
-async def touch_user(uid: int):
-    """Остання активність людини; пишемо в БД не частіше раза на хвилину."""
+async def touch_user(uid: int, name: str = "", username: str = ""):
+    """Остання активність людини (й ім'я з Telegram для адмінки); пишемо в БД не частіше раза на хвилину."""
     now = time.time()
     if now - _seen_cache.get(uid, 0) < 60:
         return
     _seen_cache[uid] = now
     await get_user(uid)
     await _exec("UPDATE users SET seen=? WHERE id=?", (int(now), uid))
+    if name:
+        await _exec("UPDATE users SET name=?, username=? WHERE id=?", (name[:64], username, uid))
 
 
 async def bump(name: str, n: int = 1):

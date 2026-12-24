@@ -99,7 +99,7 @@ def house_reply_kb(nums: list[str]) -> ReplyKeyboardMarkup:
 
 
 class Toggle(CallbackData, prefix="tgl"):
-    what: str  # quiet | digest | push_on | evening_off | m_<вид сповіщення> (sched, warn, evening, group, house, off, on)
+    what: str  # quiet | digest | push_on | evening_off | news_off | m_<вид сповіщення> (sched, warn, evening, group, house, news, off, on)
 
 
 class TwinVote(CallbackData, prefix="tw"):
@@ -319,6 +319,7 @@ NOTIF_TOPICS = [
     ("warn", "⏰ Нагадування перед відключенням"),
     ("evening", "🌙 Завтра двома словами (ввечері)"),
     ("poll", "❓ Опитування для навчання бота"),
+    ("news", "📣 Новини й оголошення"),
 ]
 NOTIF_DIRS = [("off", "🕯 Коли вимикають"), ("on", "💡 Коли дають світло")]
 

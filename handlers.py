@@ -133,6 +133,7 @@ def _stats_kb():
     b = InlineKeyboardBuilder()
     b.button(text="🔄 Оновити", callback_data="adm:stats")
     b.button(text="🗂 Довідник адрес", callback_data="adm:db")
+    b.button(text="🛠 Адмінка", callback_data="au:home:0::all:0")
     b.adjust(1)
     return b.as_markup()
 
@@ -594,6 +595,16 @@ async def evening_off(cb: CallbackQuery, callback_data: kb.Toggle):
     await db.set_user(cb.from_user.id, mute=",".join(sorted(mute)))
     await edit(cb, "🔕 Більше не писатиму ввечері про завтра.\nПовернути: «⚙️ Налаштування» → «🎛 Які сповіщення надсилати».",
                kb.main_menu())
+
+
+@router.callback_query(kb.Toggle.filter(F.what == "news_off"))
+async def news_off(cb: CallbackQuery):
+    """Кнопка під розсилкою: саму розсилку не чіпаємо, відповідаємо окремо."""
+    u = await db.get_user(cb.from_user.id)
+    mute = set(filter(None, (u.get("mute") or "").split(","))) | {"news"}
+    await db.set_user(cb.from_user.id, mute=",".join(sorted(mute)))
+    await cb.message.answer("🔕 Новин більше не надсилатиму, про світло писатиму як завжди.\n"
+                            "Повернути: «⚙️ Налаштування» → «🎛 Які сповіщення надсилати».", reply_markup=kb.main_menu())
 
 
 @router.callback_query(kb.Toggle.filter(F.what.startswith("m_")))
