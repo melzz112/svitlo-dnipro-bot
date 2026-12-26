@@ -67,9 +67,9 @@ function setPower(p, first) {
   if (!room) lobby();
 }
 
-function scene(kind) {  // «Дніпрополія» грається на темному полі, решта — на столі
+function scene(kind) {  // «Дніпрополія» грається на своєму полі, решта — на тлі міста
   document.body.dataset.scene = kind;
-  const c = kind === "dnipro" ? "#22272d" : power.dark ? "#160c06" : "#3a2a1e";
+  const c = kind === "dnipro" ? "#0f1a2c" : power.dark ? "#0c1526" : "#1a2b4d";
   try { tg.setHeaderColor(c); tg.setBackgroundColor(c); } catch (e) {}
 }
 
@@ -84,12 +84,28 @@ const soundBtn = () => `<button class="sound" data-do="sound" aria-label="${Soun
   fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>`;
 
 // ---------- лобі ----------
-const status = () => power.dark ? ["Світла немає", power.eta ? `Дадуть приблизно о ${esc(power.eta)}` : "Коли дадуть, невідомо"] : ["Світло є", "Пограти можна й так"];
+function status() {
+  if (power.dark && power.eta) return `<p>Світла немає, дадуть близько</p><h1 class="clock">${esc(power.eta)}</h1>`;
+  if (power.dark) return `<h1>Світла немає</h1><p>Коли дадуть, невідомо</p>`;
+  return `<h1>Світло є</h1><p>${!Fx.fest ? "Пограти можна й так" : Fx.month === 12 ? "Скоро Новий рік" : "З Новим роком, Дніпре"}</p>`;
+}
+/* Гірлянда над вікнами: чотири провиси, лампочки мерехтять самі (style.css), режим — body[data-lights]. */
+const bulbs = !Fx.fest ? "" : (() => {
+  const ends = [-4, 25, 50, 75, 104], colors = ["#ffd98a", "#ff7a62", "#ffd98a", "#8fd0a8", "#ffd98a", "#7fb6f2"], dots = [];
+  let d = "";
+  for (let k = 0; k < 4; k++) {
+    const a = ends[k], b = ends[k + 1];
+    d += `M${a} 2Q${(a + b) / 2} 42 ${b} 2`;
+    for (let i = 0; i < 7; i++) { const t = (i + .5) / 7; dots.push([a + (b - a) * t, 2 + 80 * t * (1 - t)]); }
+  }
+  return `<div class="bulbs" aria-hidden="true"><svg viewBox="0 0 100 44" preserveAspectRatio="none"><path d="${d}" vector-effect="non-scaling-stroke"/></svg>${dots.map(([x, y], i) =>
+    `<i style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}px;--c:${colors[i % 6]};--i:${i}"></i>`).join("")}</div>`;
+})();
 
 function shell(body, foot, cls = "") {
   scene("");
-  const [a, b] = status(), again = app.querySelector(".lobby");
-  app.innerHTML = `<div class="lobby ${again ? "" : "enter"} ${cls}"><header><div><h1>${a}</h1><p>${b}</p></div>${soundBtn()}</header>${body}<div class="foot">${foot}</div></div>`;
+  const again = app.querySelector(".lobby");
+  app.innerHTML = `<div class="lobby ${again ? "" : "enter"} ${cls}"><header><div>${status()}</div>${soundBtn()}</header>${bulbs}${body}<div class="foot">${foot}</div></div>`;
 }
 
 function lobby() {
@@ -97,9 +113,9 @@ function lobby() {
   Fx.garland(waiting ? "chase" : "");
   Fx.light(power.dark);
   const list = Object.entries(GAMES).map(([k, g]) => {
-    const n = queue[k] || 0;
-    return `<button class="game ${k === chosen ? "on" : ""}" data-game="${k}" aria-pressed="${k === chosen}"><span class="pic" style="background-image:url(art/hero_${k}.webp)" aria-hidden="true"></span>
-      <span class="about"><b>${g.title}</b><span>${g.line}</span><span>${n ? `<em>${n} ${plural(n, "шукає", "шукають", "шукають")} суперника</em>` : g.players}</span></span></button>`;
+    const n = (queue[k] || 0) - (waiting === k ? 1 : 0);  // себе не рахуємо
+    return `<button class="game ${k === chosen ? "on" : ""}" data-game="${k}" aria-pressed="${k === chosen}"><span class="pic" style="background-image:url(art/win_${k}.webp)" aria-hidden="true"></span>
+      <span class="about"><b>${g.title}</b><span class="line">${g.line}</span><span>${n ? `<em>${n} ${plural(n, "шукає", "шукають", "шукають")}<span class="line"> суперника</span></em>` : g.players}</span></span></button>`;
   }).join("");
   const g = GAMES[waiting || chosen], rest = online - 1;
   if (waiting) {
@@ -111,10 +127,10 @@ function lobby() {
   }
   if (panel === "rules") return shell(`<div class="rules"><h2>${g.title}: правила</h2><ul>${g.rules.map(x => `<li>${x}</li>`).join("")}</ul></div>`, `<button data-do="home">Назад</button>`);
   if (panel === "bots") return shell(`<div class="list">${list}</div>`, `<h2>Скільки ботів за столом?</h2>
-    <div class="row">${g.bots.map(n => `<button data-do="bot" data-n="${n}">${n}</button>`).join("")}</div><button data-do="home">Назад</button>`);
+    <div class="row">${g.bots.map(n => `<button data-do="bot" data-n="${n}">${n} ${plural(n, "бот", "боти", "ботів")}</button>`).join("")}</div><button data-do="home">Назад</button>`);
   shell(`<div class="list">${list}</div>`, `<p>${rest > 0 ? `Зараз тут ще ${rest} ${plural(rest, "людина", "людини", "людей")}` : "Зараз тут лише ти"}<button class="link" data-do="rules">Правила</button></p>
-    <button class="main" data-do="find">Знайти суперника</button>
-    <div class="row"><button data-do="invite">Покликати друга</button><button data-do="bots">Грати з ботом</button></div>`);
+    <div class="row"><button class="${rest > 0 ? "" : "main"}" data-do="bots">Грати з ботом</button><button class="${rest > 0 ? "main" : ""}" data-do="find">Знайти суперника</button></div>
+    <button data-do="invite">Покликати друга</button>`);  // золота та кнопка, що зараз спрацює; місцями вони не міняються
 }
 
 function waitRoom(r) {
@@ -177,7 +193,7 @@ function say(r, head, sub = "", btn = "", quiet = false) {
 function finish(r) {
   const [title, text, lost] = GAMES[r.name].result(r), mine = r.seats[r.me].again, asked = r.seats.some((s, i) => i !== r.me && s.again), old = app.querySelector(".end");
   if (old) old.remove();
-  app.insertAdjacentHTML("beforeend", `<div class="end ${old ? "" : "enter"} ${lost ? "lost" : ""}"><h2>${title}</h2>${asked && !mine ? "<p>Суперник хоче ще одну партію.</p>" : text ? `<p>${text}</p>` : ""}
+  app.insertAdjacentHTML("beforeend", `<div class="end ${old ? "" : "enter"} ${lost ? "lost" : ""}"><h2>${title}</h2>${asked && !mine ? "<p>Суперник хоче ще одну партію.</p>" : text ? text[0] === "<" ? text : `<p>${text}</p>` : ""}
     <button class="main" data-do="again" ${mine ? "disabled" : ""}>${mine ? "Чекаємо на решту" : "Ще партію"}</button>
     <button data-do="leave">До списку ігор</button></div>`);
   if (old) return;
@@ -192,6 +208,7 @@ function clock() {
   const k = Math.max(0, Math.min(1, (endsAt - Date.now()) / 1000 / room.turn_sec));
   bar.firstElementChild.style.transform = `scaleX(${k})`;
   bar.classList.toggle("low", k < .25);
+  bar.dataset.s = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
 }
 setInterval(() => { clock(); if (waiting && Date.now() - waitFrom > LONG && !app.querySelector('[data-do="bots"]')) lobby(); }, 500);
 
@@ -200,12 +217,15 @@ app.addEventListener("click", e => {
   const b = e.target.closest("[data-do]"), g = e.target.closest("[data-game]");
   if (g && !waiting) {
     chosen = g.dataset.game; panel = "";
+    Sound.play("tap");
     try { localStorage.setItem("game", chosen); } catch (e) {}
-    return lobby();
+    lobby();  // у вибраному вікні вмикається світло
+    return Fx.pulse(app.querySelector("[data-game].on"), [{filter: "brightness(.45)"}, {filter: "brightness(1.15)", offset: .25}, {filter: "brightness(.7)", offset: .45}, {filter: "none"}], 380);
   }
   if (!b) { if (room && room.phase === "play") GAMES[room.name].tap(e.target); return; }
   Fx.pulse(b, [{transform: "scale(.96)"}, {transform: "none"}], 160);
   const d = b.dataset.do, game = waiting || chosen;
+  if (d !== "sound") Sound.play("tap");
   if (d === "sound") { Sound.toggle(); b.outerHTML = soundBtn(); }
   else if (d === "bots" && GAMES[game].bots.length === 1) send({t: "bot", game, bots: 1});
   else if (d === "bots" && waiting) { panel = "bots"; chosen = game; send({t: "cancel"}); }

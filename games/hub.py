@@ -318,7 +318,8 @@ class Hub:
                 s.auto = s.misses >= MISSES
             else:
                 continue
-            room.game.do(i, room.game.think(i))
+            think = room.game.think if not s.human else getattr(room.game, "idle", room.game.think)  # людина мовчить: за неї лише необхідне
+            room.game.do(i, think(i))
             self._show(room)
             return  # по одному ходу за такт: люди мають устигнути побачити
 

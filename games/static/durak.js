@@ -5,16 +5,18 @@ const Durak = (() => {
   const RANK = {T: "10", J: "валет", Q: "дама", K: "король", A: "туз"}, NAMES = {S: "піка", C: "трефа", H: "черва", D: "бубна"}, SIGN = {S: "♠", C: "♣", H: "♥", D: "♦"};
   let felt, els = new Map(), shown = null, pick = null, seenBout = 0, seenGame = "", wasMine = false, held = null, skipClick = false, L = {};
 
+  const MANY = 15, ROW = .42;  // від стількох карт рука у два ряди, і задній ряд вищий на таку частку карти
   const label = c => `${RANK[c[0]] || c[0]} ${NAMES[c[1]]}`;
   const jit = (c, k = 1) => ((c.charCodeAt(0) * 7 + c.charCodeAt(1) * 13) % 11 / 10 - .5) * 2 * k;  // сталий «недбалий» нахил
 
   // ---------- розкладка ----------
   function lay(r, g) {
-    const W = app.clientWidth, H = app.clientHeight, cw = Math.round(Math.max(50, Math.min(86, W * .205, H * .118))), ch = cw * 1.4;
+    const two = g.hand.length > MANY, W = app.clientWidth, H = app.clientHeight, cw = Math.round(Math.max(50, Math.min(86, W * .205, H * .118))), ch = cw * 1.4;
     const low = app.querySelector(".bottom");
-    low.style.height = `${Math.round(ch * .92 + 26)}px`;
+    const fan = Math.round(ch * (.92 + (two ? ROW : 0)) + 26);  // рядок із підказкою й кнопкою завжди над рукою
+    low.style.height = `${fan}px`;
     felt.style.setProperty("--cw", `${cw}px`);
-    const handY = H - ch * .5 - 12, top = H < 620 ? 88 : 122, end = H - ch * .92 - 26 - 66, stacked = end - top > ch * 3;
+    const handY = H - ch * .5 - 12, top = H < 620 ? 88 : 122, end = H - fan - 66, stacked = end - top > ch * 3;
     L = {W, H, cw, ch, handY, top, end, stacked, deck: {x: cw * .62, y: stacked ? top + ch * .62 : (top + end) / 2}, drop: {x: W - cw * .12, y: stacked ? top + ch * .55 : top + ch * .5}, line: end + 20};
   }
   const rivalAt = (r, seat) => { const o = others(r), k = o.indexOf(seat), n = o.length; return {x: n === 1 ? L.W / 2 : L.W * (k + .5 + (n === 2 ? .12 : 0) * (k ? -.6 : 1)) / n, y: L.H < 620 ? 14 : 30}; };
@@ -22,16 +24,17 @@ const Durak = (() => {
   function wanted(r, g) {
     const want = new Map(), n = g.hand.length;
     // рука — віялом
-    const rows = n > 15 ? [g.hand.slice(0, n >> 1), g.hand.slice(n >> 1)] : [g.hand];
+    const rows = n > MANY ? [g.hand.slice(0, n >> 1), g.hand.slice(n >> 1)] : [g.hand];
     const can = new Set(g.moves.filter(m => m.c).map(m => m.c)), mine = !g.quiet && r.phase === "play" && g.actors.includes(r.me);
     rows.forEach((row, q) => row.forEach((c, i) => {
       const m = row.length, gap = Math.min(L.cw * .74, (L.W - L.cw - 14) / Math.max(1, m - 1)), t = i - (m - 1) / 2, deg = Math.min(4.6, 30 / m);
       const lift = pick === c ? L.ch * .26 : mine && can.has(c) ? L.ch * .09 : 0;
-      want.set(c, {x: L.W / 2 + t * gap, y: L.handY + (t * deg) ** 2 * .055 - lift - (rows.length - 1 - q) * L.ch * .42, r: t * deg, s: 1, z: 100 + q * 40 + i, face: 1, kind: `mine ${mine ? can.has(c) ? "can" : "no" : ""}`});
+      want.set(c, {x: L.W / 2 + t * gap, y: L.handY + (t * deg) ** 2 * .055 - lift - (rows.length - 1 - q) * L.ch * ROW, r: t * deg, s: 1, z: 100 + q * 40 + i, face: 1, kind: `mine ${mine ? can.has(c) ? "can" : "no" : ""}`});
     }));
     // стіл
     const k = g.table.length, cols = k <= 3 ? k : Math.ceil(k / 2), lines = k > 3 ? 2 : 1, x0 = L.stacked ? 0 : L.cw * 1.7, w = L.W - x0;
     const y0 = L.stacked ? L.deck.y + L.ch * .62 : L.top, h = L.end - y0, s = Math.min(1.12, w / cols / (L.cw * 1.42), h / lines / (L.ch * 1.24));
+    L.slot = {x: x0 + w / 2, y: y0 + h / 2};
     const aim = pick ? new Set(g.moves.filter(m => m.c === pick && m.a === "beat").map(m => m.on)) : new Set();
     g.table.forEach(([a, d], i) => {
       const inRow = lines === 2 && i >= cols ? k - cols : cols, col = i % cols, line = Math.floor(i / cols);
@@ -126,9 +129,13 @@ const Durak = (() => {
     const pile = felt.querySelector(".deck"), n = Math.min(5, Math.max(0, g.deck - 1));
     pile.style.transform = `translate(${L.deck.x}px,${L.deck.y}px) scale(.86)`;
     if (pile._n !== n) { pile._n = n; pile.innerHTML = [...Array(n)].map((_, i) => `<i class="b" style="transform:translate(${-i * .8}px,${-i * 1.5}px)"></i>`).join(""); }
-    const tag = felt.querySelector(".left");
+    const slot = felt.querySelector(".slot");  // порожній стіл і твій хід: видно, куди кидати
+    slot.style.transform = `translate(${L.slot.x}px,${L.slot.y}px)`;
+    slot.classList.toggle("on", !g.quiet && r.phase === "play" && !g.table.length && g.actors.includes(r.me));
+    const tag = felt.querySelector(".left"), suit = `<span class="${"HD".includes(g.trump) ? "r" : ""}">${SIGN[g.trump]}\uFE0E</span>`;
     tag.style.transform = `translate(${L.deck.x}px,${L.deck.y + L.ch * .5}px) translate(-50%,0)`;
-    tag.innerHTML = g.deck ? g.deck : `<span class="${"HD".includes(g.trump) ? "r" : ""}">${SIGN[g.trump]}\uFE0E</span> козир`;
+    tag.innerHTML = g.deck ? `${g.deck} ${suit}` : `${suit} козир`;
+    tag.setAttribute("aria-label", `Козир ${NAMES[g.trump]}, у колоді ${g.deck}`);
     const drop = felt.querySelector(".drop"), d = g.dropped || 0;
     drop.style.transform = `translate(${L.drop.x}px,${L.drop.y}px) scale(.86)`;
     if (drop._n !== d) { drop._n = d; drop.innerHTML = [...Array(Math.min(6, Math.ceil(d / 3)))].map((_, i) => `<i class="b" style="transform:translate(${(i * 7) % 5 - 6}px,${(i * 5) % 9 - 4}px) rotate(${i * 47 % 70 - 35}deg)"></i>`).join(""); }
@@ -151,7 +158,7 @@ const Durak = (() => {
   function plates(r, g, quiet) {
     app.querySelector(".top").innerHTML = others(r).map(i => {
       const p = rivalAt(r, i), n = g.counts[i];
-      return `<div class="plate ${!quiet && r.phase === "play" && g.actors.includes(i) ? "act" : ""}" style="left:${p.x}px;top:${p.y + L.ch * .31 + 7}px"><b>${esc(r.seats[i].name)}</b>
+      return `<div class="plate ${!quiet && r.phase === "play" && g.actors.includes(i) ? "act" : ""}" style="max-width:${Math.min(150, L.W / others(r).length - 8)}px;left:${p.x}px;top:${p.y + L.ch * .31 + 7}px"><b>${esc(r.seats[i].name)}</b>
         <span>${trouble(r, i) || (!n && !g.deck ? "без карт" : `${n} ${plural(n, "карта", "карти", "карт")}`)}</span></div>`;
     }).join("");
   }
@@ -232,7 +239,7 @@ const Durak = (() => {
 
   return {
     title: "Дурень", players: "2–4 гравці", line: "Підкидний, 36 карт", invite: "Зіграймо в дурня, поки темно",
-    bots: [1, 2, 3], art: ["deck", "back"],
+    bots: [1, 2, 3], art: ["deck", Fx.fest ? "shirt_fest" : "shirt"],
     rules: ["Відбивай карту старшою тієї ж масті або козирем. Козир лежить під колодою.",
       "Підкидати можна карти тих рангів, що вже на столі.", "Не можеш або не хочеш відбитися — забирай усе зі столу.",
       "Хто останній лишився з картами, той і дурень.", "Карту можна торкнутися або кинути на стіл пальцем."],
@@ -240,7 +247,7 @@ const Durak = (() => {
       const g = r.game;
       let deal = false;
       if (first) {
-        frame("durak", "", `<div class="felt"><div class="drop"></div><div class="deck"></div><div class="left"></div></div>`);
+        frame("durak", "", `<div class="felt"><div class="slot"></div><div class="drop"></div><div class="deck"></div><div class="left"></div></div>`);
         felt = app.querySelector(".felt"); els = new Map(); shown = null; held = null; pick = null; wasMine = false;
         felt.onpointerdown = down; felt.onpointermove = drag; felt.onpointerup = felt.onpointercancel = up;
         if (r.phase === "play" && !g.last) { seenBout = 0; deal = !g.table.length; }

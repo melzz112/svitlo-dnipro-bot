@@ -1,6 +1,6 @@
-"""Плоскі картинки «Дніпрополії»: клітинки, фішки й обкладинка. Усе намальовано тут, офіційних логотипів немає.
+"""Плоскі картинки «Дніпрополії»: клітинки й фішки. Усе намальовано тут, офіційних логотипів немає.
 
-python scripts/art/logos.py  ->  games/static/art/{wide,tall,nook,balls,hero_dnipro}.webp
+python scripts/art/logos.py  ->  games/static/art/{wide,tall,nook,nook_day,balls}.webp
 SVG з текстом знімає Chrome (шрифти Windows), тому на сервері цей скрипт не потрібен.
 Порядок картинок у смугах той самий, що WIDE, TALL, NOOK у dnipro.js.
 """
@@ -161,6 +161,8 @@ NOOK = {
     "park": g(p("M0 -46L16 -22H8L24 0H13L32 26H-32L-13 0H-24L-8 -22H-16Z", "#24833f") + p("M0 -46L16 -22H8L24 0H13L32 26H0Z", "#1b6b33") + r(-5, 26, 10, 9, "#7a4a28") + star(0, -47, 9, "#ffc62b") + "".join(c(x, y, 3.7, q) for x, y, q in ((-6, -20, "#e5392f"), (6, -8, "#ffc62b"), (-10, 2, "#4aa8e8"), (12, 12, "#e5392f"), (-16, 18, "#ffc62b"), (0, 14, "#fff"))), 66, 53, .98) + t(66, 110, "ПАРК ГЛОБИ", 19, "#1b6b33", BAHN, 700, 114),
     "go_dark": g(r(-29, -38, 58, 72, "#dfe5ec", 7, 'stroke="#8d98a5" stroke-width="2.4"') + r(-15, -22, 30, 44, "#2b333d", 4) + p("M-11 2H11V16Q11 19 8 19H-8Q-11 19 -11 16Z", "#e2252f") + t(0, -7, "0", 13, "#fff", BLACK, 900) + c(-20, -29, 3, "#8d98a5") + c(20, -29, 3, "#8d98a5") + c(-20, 26, 3, "#8d98a5") + c(20, 26, 3, "#8d98a5"), 66, 45) + t(66, 108, "ВІДКЛЮЧЕННЯ", 18, "#b01d28", BAHN, 700, 122),
 }
+PARK = (g(tree(), 38, 50, 1.05) + g(tree("#3b9a55"), 92, 44, .86) + p("M22 84Q66 70 112 84Q66 98 22 84Z", "#8ccbf0") + waves(44, 84, 3, 15, "#fff", 2.4)
+        + t(66, 110, "ПАРК ГЛОБИ", 19, "#1b6b33", BAHN, 700, 114))
 
 
 def flake(col="#fff"):
@@ -194,32 +196,11 @@ def strip(items, vw, vh, cols, k, name):
     shoot(s, w * cols, h * rows, name)
 
 
-def cover():
-    """Обкладинка в лобі: те саме поле під кутом, гірлянда й дві фішки."""
-    area = ["#129c92", "#d9508f", "#7a5a48", "#8461d0", "#c2622c", "#1d6fb8", "#5b7083", "#b0304a"]
-
-    def tile(key, k, i, price):
-        return f'<div class="t" style="--c:{area[k]}"><em>{price} ₴</em><svg viewBox="0 0 132 84" width="200" height="127">{WIDE[key]}</svg></div>'
-
-    rows = [["АТБ", "Метро", "Південмаш", "Дніпро-Арена", "EVA"], ["Водоканал", "ЮМЗ", "КБ «Південне»", "Інтерпайп", "Цирк"], ["VARUS", "Набережна", "Axelhof", "ДТЕК", "Аеропорт"]]
-    price = [[220, 180, 400, 180, 200], [150, 320, 360, 340, 160], [200, 150, 280, 150, 180]]
-    html = "".join(f'<div class="r" style="margin-left:{-70 + j * 60}px">{"".join(tile(x, (j * 3 + i * 2) % 8, i, price[j][i]) for i, x in enumerate(row))}</div>' for j, row in enumerate(rows))
-    pts = [(20 + i * 75, 22 + 34 * abs(math.sin(i * .62))) for i in range(16)]
-    wire = p("M" + "L".join(f"{x:.0f} {y:.0f}" for x, y in pts), stroke="#3d5a45", w=4)
-    lamps = "".join(f'<circle cx="{x:.0f}" cy="{y + 8:.0f}" r="34" fill="url(#g)"/><circle cx="{x:.0f}" cy="{y + 8:.0f}" r="7" fill="#fff3cf"/>' for x, y in pts)
-    toks = g(BALLS[0], 690, 300, 1.05, -8) + g(BALLS[1], 985, 175, .95, 10)
-    shoot(f"""<style>body{{background:#22272d;perspective:1300px}}.f{{position:absolute;left:-40px;top:-70px;transform:rotateX(34deg) rotateZ(-9deg);transform-origin:50% 50%}}
-      .r{{display:flex;gap:8px;margin-bottom:8px}}.t{{width:236px;height:196px;background:linear-gradient(160deg,#fff,#e6eaef);display:flex;flex-direction:column;align-items:center;gap:14px;border-radius:3px;box-shadow:0 10px 22px rgba(0,0,0,.5)}}
-      .t em{{width:100%;height:36px;background:var(--c);color:#fff;font:700 25px/36px Bahnschrift;text-align:center;border-radius:3px 3px 0 0}}</style>
-      <div class="f">{html}</div><svg style="position:absolute;inset:0" width="1086" height="480"><defs><radialGradient id="g"><stop offset="0" stop-color="#ffd27a" stop-opacity=".85"/><stop offset=".4" stop-color="#ffa53c" stop-opacity=".28"/><stop offset="1" stop-color="#ff8a28" stop-opacity="0"/></radialGradient>
-      <filter id="s"><feDropShadow dx="0" dy="9" stdDeviation="9" flood-opacity=".5"/></filter></defs>{wire}{lamps}<g filter="url(#s)">{toks}</g></svg><div style="position:absolute;inset:0;background:linear-gradient(78deg,rgba(20,24,29,.97) 12%,rgba(20,24,29,.9) 34%,rgba(20,24,29,.45) 56%,transparent 74%)"></div>""", 1086, 480, "hero_dnipro")
-
-
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     strip(list(WIDE.values()), 132, 84, 5, 2.4, "wide")
     strip(list(TALL.values()), 78, 120, 6, 2.4, "tall")
     strip(list(NOOK.values()), 132, 120, 4, 2.4, "nook")
+    strip([PARK if k == "park" else x for k, x in NOOK.items()], 132, 120, 4, 2.4, "nook_day")  # поза святами в парку не ялинка
     strip([g(b, 50, 54) for b in BALLS], 100, 100, 4, 1.28, "balls")
-    cover()
     print("WIDE =", list(WIDE), "\nTALL =", list(TALL), "\nNOOK =", list(NOOK))

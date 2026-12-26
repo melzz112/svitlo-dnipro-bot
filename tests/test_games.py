@@ -142,6 +142,28 @@ def test_other_games_play_through_the_hub(world, game, monkeypatch):
     assert a.last()["phase"] == b.last()["phase"] == "over"
 
 
+def test_silent_person_is_never_traded(world):
+    """Час вийшов — відмова: бот за людину майно не роздає, навіть коли пропозиція вигідна."""
+    h, wait = world
+    a, b = Person(h, 1, "17.1"), Person(h, 2, "17.1")
+    a.do("find", game="dnipro")
+    b.do("find", game="dnipro")
+    wait(1)
+    g = a.p.room.game
+    i = g.turn
+    g.owner = {1: i, 3: 1 - i, 5: 1 - i}
+    me, other = (a, b) if a.last()["me"] == i else (b, a)
+    me.do("move", m={"a": "offer", "to": 1 - i, "give": [1], "take": [3], "sum": 900})
+    assert other.last()["game"]["offer"]["sum"] == 900 and other.last()["game"]["moves"] == [{"a": "yes"}, {"a": "no"}]
+    me.do("move", m={"a": "yes"})  # сам собі погодитись не може
+    assert g.offer
+    wait(g.TURN_SEC + 2)
+    assert not g.offer and g.owner[3] == 1 - i and any(e["k"] == "no_deal" for e in g.log)
+    me.do("move", m="offer")
+    me.do("move", m={"a": "offer"})
+    assert a.p.room and not g.offer
+
+
 def test_checkers_room_is_for_two(world):
     h, wait = world
     a, b, c = Person(h, 1), Person(h, 2), Person(h, 3)
@@ -259,10 +281,12 @@ def test_page_and_socket(monkeypatch):
             r = await c.get("/")
             assert r.status == 200 and "app.js?v=" in await r.text() and "Content-Security-Policy" in r.headers
             code = "".join((server.STATIC / f).read_text(encoding="utf-8") for f in (*server.SCRIPTS, "style.css", "index.html"))
-            arts = {f"art/{n}.webp" for n in re.findall(r"art/(\w+)\.webp", code)} | {f"art/hero_{g}.webp" for g in H.GAMES}
+            arts = {f"art/{n}.webp" for n in re.findall(r"art/(\w+)\.webp", code)} | {f"art/win_{g}.webp" for g in H.GAMES}
             for f in arts:  # усі малюнки, на які посилається код, є й важать небагато
                 pic = await c.get("/" + f)
                 assert pic.status == 200 and pic.content_type == "image/webp" and len(await pic.read()) < 350_000, f
+            font = await c.get("/oswald.ttf")
+            assert font.status == 200 and font.content_type == "font/ttf" and "font-src 'self'" in r.headers["Content-Security-Policy"]
             snd = await c.get("/sound.mp3")
             assert snd.status == 200 and snd.content_type == "audio/mpeg"
             page = await r.text()

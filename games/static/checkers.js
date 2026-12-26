@@ -1,5 +1,5 @@
 "use strict";
-/* Шашки. Дошка — рендер 40x38 умовних одиниць, клітинка 4.4 (по вертикалі стиснута нахилом камери). */
+/* Шашки. Дошка — 40x38 умовних одиниць, клітинка 4.4 (по вертикалі стиснута нахилом камери). */
 const Checkers = (() => {
   const CELL = 4.4, TILT = .866, ART = {wm: 0, wk: 1, bm: 2, bk: 3};
   let path = [], seen = 0, wasMine = false, brd, men = new Map(), shownBoard = "", walked = 0, U = 9.75, held = null, skipClick = false;
@@ -70,12 +70,13 @@ const Checkers = (() => {
     const row = (sel, k, side, enemy, title, note) => {
       const el = app.querySelector(sel), lost = 12 - count(enemy);
       el.classList.toggle("act", r.phase === "play" && g.actors.includes(k));
-      const html = `<b>${title}</b><span class="note">${note}</span><span class="tray${lost > 6 ? " many" : ""}">${icon(enemy + "m").repeat(lost)}</span>`;
+      const html = `<span class="who"><b>${title}</b><span class="note">${note}</span></span><span class="tray${lost > 6 ? " many" : ""}">${icon(enemy + "m").repeat(lost)}</span>`;
       if (el._h !== html) { el._h = html; el.innerHTML = html; }
     };
     const i = 1 - r.me;
-    row(".foe", i, foe, my, esc(r.seats[i].name), trouble(r, i));
-    row(".own", r.me, my, foe, "Ти", "");
+    const left = s => `${count(s)} ${plural(count(s), "шашка", "шашки", "шашок")}`;
+    row(".foe", i, foe, my, esc(r.seats[i].name), trouble(r, i) || left(foe));
+    row(".own", r.me, my, foe, "Ти", left(my));
     say(r, mine ? "Твій хід" : r.phase === "play" ? `${name(r, i)} думає` : "",
       !mine ? "" : path.length ? (path.length > 1 ? "Бий далі" : "Обери, куди ходити") : must ? "Є що бити, а бити обов'язково" : "Обери шашку", "", busy);
     if (mine && !wasMine) Sound.play("turn");
@@ -190,7 +191,7 @@ const Checkers = (() => {
   }
 
   return {
-    title: "Шашки", players: "2 гравці", line: "Дошка 8×8, б’ють обов’язково", invite: "Зіграймо в шашки, поки темно", bots: [1], art: ["board", "men"],
+    title: "Шашки", players: "2 гравці", line: "Бити обов’язково", invite: "Зіграймо в шашки, поки темно", bots: [1], art: ["table", Fx.fest ? "disc_fest" : "disc"],
     rules: ["Проста шашка ходить на одну клітинку вперед, а б'є і вперед, і назад.", "Бити обов'язково. Якщо можна бити далі, бий до кінця.",
       "Дійшла до останнього ряду — стає дамкою і ходить на будь-яку відстань.", "Програє той, кому нічим ходити. Довга гра самими дамками — нічия."],
     show(r, first, resized) {

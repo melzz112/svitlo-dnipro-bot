@@ -25,8 +25,8 @@ log = logging.getLogger(__name__)
 STATIC = Path(__file__).parent / "static"
 SCRIPTS = ("sound.js", "fx.js", "durak.js", "checkers.js", "dnipro.js", "app.js")
 TYPES = {"index.html": "text/html", "style.css": "text/css", **dict.fromkeys(SCRIPTS, "text/javascript"),
-         "sound.mp3": "audio/mpeg", **{f"art/{p.name}": "image/webp" for p in (STATIC / "art").glob("*.webp")}}
-BINARY = (".webp", ".mp3")
+         "sound.mp3": "audio/mpeg", "oswald.ttf": "font/ttf", **{f"art/{p.name}": "image/webp" for p in (STATIC / "art").glob("*.webp")}}
+PACKED = (".webp", ".mp3")  # уже стиснене
 AUTH_MAX_SEC = 24 * 3600
 HELLO_SEC = 10
 TICK_SEC = 0.5
@@ -34,7 +34,7 @@ POWER_SEC = 20
 MAX_CONNS = 500
 RATE = 15  # повідомлень за секунду з одного з'єднання
 CSP = ("default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "connect-src 'self'; base-uri 'none'; form-action 'none'")
+       "font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'")
 
 HUB = web.AppKey("hub", Hub)
 SOCKETS = web.AppKey("sockets", set)
@@ -77,10 +77,10 @@ async def page(request: web.Request):
             body = body.replace(f.encode(), f"{f}?v={hashlib.sha1((STATIC / f).read_bytes()).hexdigest()[:10]}".encode())
     cache = "no-cache" if name == "index.html" else "public, max-age=31536000, immutable" if "v" in request.query \
         else "public, max-age=604800"
-    resp = web.Response(body=body, content_type=TYPES[name], charset=None if name.endswith(BINARY) else "utf-8", headers={
+    resp = web.Response(body=body, content_type=TYPES[name], charset="utf-8" if TYPES[name].startswith("text/") else None, headers={
         "Cache-Control": cache, "Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "no-referrer"})
-    if not name.endswith(BINARY):
+    if not name.endswith(PACKED):
         resp.enable_compression()
     return resp
 

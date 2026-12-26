@@ -1,5 +1,5 @@
 "use strict";
-/* Рух і світло: польоти предметів, іскри, монети, свічка й гірлянда на столі. Малюнки — art/*.webp, рендери зі scripts/art. */
+/* Рух і світло: польоти предметів, іскри, монети, зорі, сніг і вогники міста. Малюнки — art/*.webp, їх готує scripts/art. */
 const Fx = (() => {
   const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const wait = ms => new Promise(f => setTimeout(f, calm ? Math.min(ms, 60) : ms));
@@ -106,7 +106,7 @@ const Fx = (() => {
     dust(b, dt) {
       b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 1 - 3 * dt; b.vy *= 1 - 3 * dt;
       const q = b.t / b.life;
-      oc.globalCompositeOperation = "source-over"; oc.globalAlpha = .2 * (1 - q); oc.fillStyle = "#d9c3a0";
+      oc.globalCompositeOperation = "source-over"; oc.globalAlpha = .2 * (1 - q); oc.fillStyle = "#dbe7f5";
       oc.beginPath(); oc.arc(b.x, b.y, b.r * (1 + q * 1.6), 0, 7); oc.fill();
     },
     coin(b) {
@@ -132,75 +132,64 @@ const Fx = (() => {
     for (let i = 0; i < 7; i++) setTimeout(() => sparks(rnd(.15, .85) * innerWidth, rnd(.2, .5) * innerHeight, 34, {v: 300, g: 260, life: 1.3, colors: i % 2 ? GOLD : ["#ffffff", "#cfe4ff", "#ffd98a"]}), i * 260);
   }
 
-  // ---------- свічка й гірлянда — полотно на столі ----------
-  const back = document.getElementById("flame"), bc = back.getContext("2d");
-  // місця лампочок у частках ширини тла, їх рахує scripts/art/table.py
-  const BULBS = [[.0116, .0882], [.0975, .0688], [.1764, .1095], [.2574, .119], [.3674, .0836], [.4494, .0792], [.5126, .1259], [.5634, .1353], [.6379, .1755], [.728, .2291], [.7502, .1954], [.8143, .1406], [.8454, .084], [.9323, .113],
-    [.9948, .1391], [.9267, .2285], [.9078, .2918], [.8939, .3412], [.9636, .4016], [.9033, .4535], [.901, .4942], [.9254, .5735], [.9609, .6197]];
-  const WICK = [.1564, .2025];
+  // ---------- зорі, сніг і вогники за столом ----------
+  const kyiv = new Intl.DateTimeFormat("en-US", {timeZone: "Europe/Kyiv", month: "numeric", day: "numeric"}).formatToParts(new Date());
+  const [month, day] = ["month", "day"].map(k => +kyiv.find(p => p.type === k).value);
+  const fest = month === 12 || month === 1 && day <= 7;  // сніг, ялинка й гірлянди — грудень і по 7 січня; саме місто лишається
+  document.body.classList.toggle("fest", fest);
+  const back = document.getElementById("flame"), bc = back.getContext("2d"), shore = document.getElementById("shore");
   const glow = (() => {
     const c = document.createElement("canvas"); c.width = c.height = 64;
     const x = c.getContext("2d"), g = x.createRadialGradient(32, 32, 0, 32, 32, 32);
-    g.addColorStop(0, "rgba(255,226,170,1)"); g.addColorStop(.18, "rgba(255,176,84,.62)"); g.addColorStop(.5, "rgba(255,130,40,.16)"); g.addColorStop(1, "rgba(255,110,20,0)");
+    g.addColorStop(0, "rgba(255,226,170,1)"); g.addColorStop(.18, "rgba(255,190,100,.6)"); g.addColorStop(.5, "rgba(255,160,70,.16)"); g.addColorStop(1, "rgba(255,140,50,0)");
     x.fillStyle = g; x.fillRect(0, 0, 64, 64);
     return c;
   })();
-  let burning = true, power = 1, mode = "", smoke = [], lastBg = 0, puff = 0;
-  function table(t) {
-    requestAnimationFrame(table);
-    if (document.hidden || t - lastBg < 33 && lastBg) return;
-    const dt = Math.min(.1, (t - lastBg) / 1000);
+  const stars = [...Array(30)].map(() => ({x: Math.random(), y: Math.random() * .62, r: rnd(.4, 1.1), p: rnd(0, 6)}));
+  const snow = fest ? [...Array(56)].map(() => ({x: Math.random(), y: Math.random(), z: rnd(.35, 1), p: rnd(0, 6)})) : [];
+  // вогники моста — як у scripts/art/city.py, решта — на ялинці; усе в пікселях смуги завширшки 390 від берега
+  const LIGHTS = fest ? [...[...Array(20)].map((_, k) => [9.75 + k * 19.5, 11 + 3 * Math.sin(k * Math.PI / 2.5), 1]), [224, -112, 3], [218, -78, 1], [231, -64, 1], [213, -46, 1], [237, -38, 1], [224, -26, 1], [205, -16, 1], [241, -14, 1]] : [];
+  let dusk = true, mode = "", lastBg = 0, hz = 0, wide = 0, looked = -1e4;
+  function town(t) {
+    requestAnimationFrame(town);
+    if (document.hidden || document.body.dataset.scene === "dnipro" || t - lastBg < (calm ? 1000 : 33) && lastBg) return;
+    const dt = Math.min(.1, (t - lastBg) / 1000), s = t / 1000;
     lastBg = t;
-    const s = t / 1000, k = Math.max(innerWidth, innerHeight * 900 / 1950), ox = (innerWidth - k) / 2, h = Math.min(innerHeight, k * .72);
-    fit(back, innerWidth, h);
-    bc.clearRect(0, 0, innerWidth, h);
-    bc.globalCompositeOperation = "lighter";
-    BULBS.forEach(([x, y], i) => {
-      const slow = .62 + .38 * Math.sin(s * (.7 + i % 5 * .13) + i * 2.4);
-      const q = mode === "chase" ? Math.max(.12, Math.cos(s * 5 - i * .75)) : mode === "party" ? (Math.sin(s * 9 + i * 3.1) > 0 ? 1 : .2) : slow;
-      const r = k * (.034 + .03 * q);
-      bc.globalAlpha = q * .95;
-      bc.drawImage(glow, ox + x * k - r, y * k - r, 2 * r, 2 * r);
-    });
-    power = Math.max(0, Math.min(1, power + (burning ? dt * 2.5 : -dt * 4)));
-    const wx = ox + WICK[0] * k, wy = WICK[1] * k;
-    if (power > .01) flame(wx, wy, k * .072 * power, s, k);
-    else if (puff > 0) {
-      puff -= dt;
-      if (Math.random() < .5) smoke.push({x: wx, y: wy, t: 0, d: rnd(-4, 4)});
+    if (t - looked > 400) { looked = t; hz = shore.offsetHeight; wide = shore.offsetWidth; }
+    const W = innerWidth, H = innerHeight, k = wide / 390;
+    fit(back, W, H);
+    bc.clearRect(0, 0, W, H);
+    bc.fillStyle = "#dce8f7";
+    for (const q of stars) {
+      bc.globalAlpha = (dusk ? .62 : .3) * (.7 + .3 * Math.sin(s * .9 + q.p));
+      bc.beginPath(); bc.arc(q.x * W, q.y * hz, q.r, 0, 7); bc.fill();
     }
-    bc.globalCompositeOperation = "source-over";
-    smoke = smoke.filter(p => (p.t += dt) < 2.2);
-    for (const p of smoke) {
-      const q = p.t / 2.2;
-      bc.globalAlpha = .16 * (1 - q); bc.fillStyle = "#cfc8c0";
-      bc.beginPath(); bc.arc(p.x + Math.sin(p.t * 3 + p.d) * 7 * q + p.d * q, p.y - q * k * .17, 2 + 9 * q, 0, 7); bc.fill();
+    bc.globalCompositeOperation = "lighter";
+    const lobby = !document.body.dataset.scene;
+    if (mode !== "off") LIGHTS.forEach(([x, y, z], i) => {
+      if (lobby && y > 0) return;  // у лобі гірлянда висить над вікнами, а не на мосту
+      const q = mode === "chase" ? Math.max(.1, Math.cos(s * 5 - i * .75)) : mode === "party" ? (Math.sin(s * 9 + i * 3.1) > 0 ? 1 : .15) : .5 + .4 * Math.sin(s * (.7 + i % 5 * .13) + i * 2.4);
+      const r = k * z * (6 + 5 * q);
+      bc.globalAlpha = q * .9;
+      bc.drawImage(glow, W / 2 + (x - 195) * k - r, hz + y * k - r, 2 * r, 2 * r);
+    });
+    bc.globalCompositeOperation = "source-over"; bc.fillStyle = "#f0f6ff";
+    for (const f of snow) {
+      f.y += dt * .045 * f.z; f.x += Math.sin(s * .6 + f.p) * dt * .01;
+      if (f.y > 1.01) { f.y = -.01; f.x = Math.random(); }
+      bc.globalAlpha = .15 + .5 * f.z;
+      bc.beginPath(); bc.arc(f.x * W, f.y * H, 1.8 * f.z, 0, 7); bc.fill();
     }
     bc.globalAlpha = 1;
   }
-  function flame(x, y, h, s, k) {
-    const n = Math.sin(s * 7.3) * .5 + Math.sin(s * 11.9 + 1) * .3 + Math.sin(s * 23) * .2, hh = h * (1 + n * .09), w = h * .2, lean = n * h * .07 + Math.sin(s * 1.7) * h * .04;
-    const halo = bc.createRadialGradient(x, y - h * .4, 0, x, y - h * .4, k * (.36 + n * .012));
-    halo.addColorStop(0, `rgba(255,170,80,${.34 + n * .05})`); halo.addColorStop(.25, `rgba(255,140,50,${.13 + n * .03})`); halo.addColorStop(1, "rgba(255,120,30,0)");
-    bc.globalAlpha = 1; bc.fillStyle = halo; bc.fillRect(0, 0, innerWidth, k * .72);
-    const body = (ww, top, c) => {
-      bc.beginPath(); bc.moveTo(x, y + h * .06);
-      bc.bezierCurveTo(x + ww * 1.5, y - h * .02, x + ww * 1.05 + lean * .4, y - top * .5, x + lean, y - top);
-      bc.bezierCurveTo(x - ww * 1.05 + lean * .4, y - top * .5, x - ww * 1.5, y - h * .02, x, y + h * .06);
-      bc.fillStyle = c; bc.fill();
-    };
-    const g = bc.createLinearGradient(0, y + h * .06, 0, y - hh);
-    g.addColorStop(0, "rgba(70,110,255,.75)"); g.addColorStop(.2, "rgba(255,120,30,.85)"); g.addColorStop(.55, "rgba(255,190,90,1)"); g.addColorStop(1, "rgba(255,130,30,.0)");
-    body(w, hh, g);
-    body(w * .55, hh * .7, "rgba(255,244,214,.9)");
-  }
-  requestAnimationFrame(table);
+  requestAnimationFrame(town);
+  const garland = m => { mode = m; document.body.dataset.lights = m; };
 
   return {
     calm, wait, put, fly, now, pulse, shake, count, img, load, sparks, dust, coins, party, rnd,
-    light(dark) { if (burning && !dark) puff = 1.6; burning = dark; },
-    blow() { burning = false; puff = 1.6; },
-    garland(m) { mode = m; },
+    light(dark) { dusk = dark; },
+    blow() { garland("off"); },  // програш: вогники гаснуть
+    garland, fest, month,
     mid(el) { const b = el.getBoundingClientRect(); return {x: b.left + b.width / 2, y: b.top + b.height / 2}; },
   };
 })();

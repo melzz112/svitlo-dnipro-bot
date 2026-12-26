@@ -1,9 +1,12 @@
 "use strict";
 /* Звуки: один файл sound.mp3, у ньому всі звуки підряд. Файл і таблицю SPOTS робить scripts/art/sounds.py. Браузер дозволяє звук лише після першого дотику. */
 const Sound = (() => {
-  const FILE = "sound.mp3?v=637cce316c", SPOTS = {"roll":[[0.1,1.046],[1.236,1.07],[2.396,1.029]],"step":[[3.515,0.152],[3.757,0.188],[4.035,0.158],[4.282,0.165]],"hop":[[4.537,0.24],[4.867,0.239]],"knock":[[5.197,0.221],[5.507,0.224]],"coin":[[5.821,0.514],[6.425,0.579]],"pay":[[7.094,0.454],[7.638,0.494]],"buy":[[8.222,0.599]],"build":[[8.911,1.377]],"dark":[[10.378,1.014]],"light":[[11.482,1.536]],"news":[[13.107,0.473]],"turn":[[13.671,0.839]],"lap":[[14.599,0.944]],"crown":[[15.633,1.354]],"win":[[17.077,1.771]],"lose":[[18.939,1.889]],"play":[[20.917,0.267],[21.274,0.257],[21.621,0.268]],"beat":[[21.979,0.271]],"deal":[[22.341,0.675]],"done":[[23.105,1.082]],"take":[[24.277,0.97]],"slip":[[25.337,0.19]]};
+  const FILE = "sound.mp3?v=94c5df653c", SPOTS = {"roll":[[0.1,1.004],[1.194,1.006],[2.29,1.016]],"step":[[3.397,0.138],[3.624,0.138],[3.852,0.132],[4.074,0.129]],"land":[[4.293,0.813]],"tap":[[5.196,0.12],[5.405,0.094]],"hop":[[5.589,0.143],[5.822,0.162],[6.075,0.162]],"knock":[[6.327,0.202],[6.619,0.183]],"coin":[[6.892,1.311],[8.293,1.341]],"pay":[[9.724,1.362],[11.176,1.477]],"buy":[[12.743,1.459]],"build":[[14.292,1.584]],"dark":[[15.967,1.752]],"light":[[17.809,1.936]],"news":[[19.836,1.159]],"turn":[[21.084,1.359]],"lap":[[22.533,1.398]],"crown":[[24.02,1.38]],"win":[[25.49,2.807]],"lose":[[28.387,2.779]],"play":[[31.256,0.233],[31.579,0.238],[31.907,0.216]],"beat":[[32.213,0.234],[32.538,0.252]],"deal":[[32.88,0.743]],"done":[[33.713,0.59]],"take":[[34.393,0.616]],"slip":[[35.099,0.16]]};
   let ctx, out, tape = null, on = true;
   const lastPick = {}, lastAt = {};
+  // мелодійні звуки не лягають купою: наступний чекає, поки попередній прозвучить, а зайві з черги відпадають
+  const NOTES = new Set(["coin", "pay", "buy", "build", "dark", "light", "news", "turn", "lap", "crown"]), GAP = .26;
+  let free = 0;
   try { on = localStorage.getItem("sound") !== "off"; } catch (e) {}
   let raw = on ? get() : null;
 
@@ -30,6 +33,12 @@ const Sound = (() => {
     if (!list || !on || !ctx || ctx.state !== "running" || !tape || tape === "loading" || document.hidden) return;
     if (ctx.currentTime - (lastAt[name] || -1) < .035) return;  // той самий звук двічі в одну мить
     lastAt[name] = ctx.currentTime;
+    let when = ctx.currentTime;
+    if (NOTES.has(name)) {
+      when = Math.max(when, free);
+      if (when - ctx.currentTime > GAP * 2) return;
+      free = when + GAP;
+    }
     let k = Math.floor(Math.random() * list.length);
     if (list.length > 1 && k === lastPick[name]) k = (k + 1) % list.length;
     lastPick[name] = k;
@@ -37,7 +46,7 @@ const Sound = (() => {
     s.buffer = tape; g.gain.value = vol;
     if (list.length > 1) s.playbackRate.value = .97 + Math.random() * .06;  // живе не звучить двічі однаково
     s.connect(g); g.connect(out);
-    s.start(0, list[k][0], list[k][1] + .05);
+    s.start(when, list[k][0], list[k][1] + .05);
   }
 
   addEventListener("pointerdown", wake, {passive: true});

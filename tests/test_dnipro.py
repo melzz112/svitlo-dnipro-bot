@@ -74,12 +74,88 @@ def test_transport_and_meters():
     assert g.rent(4) == 240 and g.view(0)["full"] == [] and g.view(0)["rents"][11] == [4, 10]
 
 
-def test_lap_pays_and_upgrade_once_per_turn():
+def test_branches_need_the_whole_group():
     g = game()
-    g.owner = {1: 0, 3: 0}
-    assert {"a": "up", "c": 1} in g.moves(0)
+    g.owner = {1: 0}
+    assert g.moves(0) == [{"a": "roll"}]  # одна клітинка з двох — філій ще немає
+    g.owner[3] = 1
+    assert g.moves(0) == [{"a": "roll"}]
+    g.owner[3] = 0
+    assert {"a": "up", "c": 1} in g.moves(0) and {"a": "up", "c": 3} in g.moves(0)
     g.do(0, {"a": "up", "c": 1})
-    assert g.level[1] == 1 and all(m["a"] == "roll" for m in g.moves(0))
+    assert g.level[1] == 1 and g.moves(0) == [{"a": "roll"}]  # одна філія за хід
+    assert g.view(0)["rents"][1] == [20, 45, 110, 200, 310] and g.rent(1) == 110 and g.rent(3) == 2 * g.rents(3)[0]
+    g.owner[3] = 1  # групу втрачено — філія не працює
+    assert g.rent(1) == 20
+
+
+def offer(**kw):
+    return {"a": "offer", "to": 1, "give": [], "take": [], "sum": 0, **kw}
+
+
+def test_trade_swaps_cells_and_money():
+    g = game()
+    g.owner = {1: 0, 3: 1, 5: 0}
+    before = sum(g.cash)
+    g.do(0, offer(give=[5], take=[3], sum=70))
+    assert g.actors() == {1} and g.moves(0) == [] and g.view(1)["moves"] == [{"a": "yes"}, {"a": "no"}]
+    with pytest.raises(ValueError):
+        g.do(0, {"a": "roll"})
+    g.do(1, {"a": "yes"})
+    assert g.owner == {1: 0, 3: 0, 5: 1} and g.cash == [D.START_CASH - 70, D.START_CASH + 70] and sum(g.cash) == before
+    assert g.actors() == {0} and {"a": "up", "c": 1} in g.moves(0)  # група зібрана — одразу можна філію
+    g.do(0, offer(give=[1], sum=-50))
+    g.do(1, {"a": "no"})
+    assert g.owner[1] == 0 and not g.can_offer(0)  # дві пропозиції за хід
+    with pytest.raises(ValueError):
+        g.do(0, offer(give=[1], sum=-50))
+
+
+@pytest.mark.parametrize("bad", [
+    {}, {"give": [1]}, {"take": [3]}, {"sum": 50}, {"give": [3], "take": [1]}, {"give": [1, 1], "take": [3]}, {"give": [1], "take": [6]},
+    {"take": [3], "sum": 1501}, {"give": [1], "sum": -1501}, {"to": 0, "give": [1], "take": [3]}, {"to": 5, "give": [1], "take": [3]},
+    {"to": -1, "give": [1], "take": [3]}, {"to": True, "give": [1], "take": [3]}, {"give": [1], "take": [3], "sum": 1.5}, {"give": [1], "take": [3], "sum": True},
+    {"give": "1", "take": [3]}, {"give": [[1]], "take": [3]}, {"give": None, "take": [3]}, {"give": [21], "take": [3]}])
+def test_bad_offers_refused(bad):
+    g = game()
+    g.owner, g.level[21] = {1: 0, 3: 1, 21: 0, 22: 0, 24: 0}, 1
+    with pytest.raises((ValueError, TypeError)):
+        g.do(0, offer(**bad))
+    with pytest.raises(ValueError):  # зібрана група з філією не міняється ні цілою, ні частинами
+        g.do(0, offer(give=[22], take=[3]))
+    assert g.offer is None and g.steps == 0 and g.cash == [D.START_CASH] * 2
+
+
+def test_offer_only_before_own_roll():
+    g = game(1, 2)
+    g.owner = {5: 0, 6: 1}
+    with pytest.raises(ValueError):
+        g.do(1, {**offer(give=[6], take=[5]), "to": 0})
+    g.do(0, {"a": "roll"})
+    assert g.phase == "buy"
+    with pytest.raises(ValueError):
+        g.do(0, offer(give=[5], take=[6]))
+
+
+def test_bot_trades_sensibly_and_silent_person_never_does():
+    g = game()
+    g.owner = {15: 0, 17: 0, 18: 1, 21: 1, 22: 1, 24: 0}  # кожному бракує однієї клітинки до групи
+    o = g.think(0)
+    swap = g.owner | {c: 1 for c in o["give"]} | {c: 0 for c in o["take"]}
+    assert o["a"] == "offer" and (swap[15] == swap[17] == swap[18] or swap[21] == swap[22] == swap[24])
+    assert g.idle(0) == {"a": "roll"}
+    g.do(0, o)
+    assert g.think(1) == {"a": "yes"} and g.idle(1) == {"a": "no"}
+    g.do(1, {"a": "no"})
+    assert g.think(0) == {"a": "roll"}  # відмовили — не набридаємо
+    g = game()
+    g.owner = {15: 0, 17: 0, 18: 1}
+    g.do(0, offer(take=[18], sum=100))  # групу за копійки не віддає
+    assert g.think(1) == {"a": "no"}
+
+
+def test_lap_pays():
+    g = game()
     g.pos[0], g.rng.rolls, cash = 37, [4, 6], g.cash[0]  # клітинка 7 — «Без світла», просто стоїмо
     g.do(0, {"a": "roll"})
     assert g.pos[0] == D.DARK_AT and g.cash[0] == cash + D.LAP and not g.dark[0]
@@ -127,11 +203,11 @@ def test_random_games_always_end(n):
         for k in range(3000):
             if g.over:
                 break
-            i = g.turn
+            i = next(iter(g.actors()))
             ms = g.moves(i)
             assert ms and all(not g.moves(j) for j in range(n) if j != i)
             m = g.think(i) if (s + i) % 2 else g.rng.choice(ms)
-            assert m in ms
+            assert m in ms or m["a"] == "offer" and g.can_offer(i)
             g.do(i, m)
             assert g.phase == "debt" or all(c >= 0 for c in g.cash)
         assert g.over and not g.out[g.winner]
