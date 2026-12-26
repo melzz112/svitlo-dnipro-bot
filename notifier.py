@@ -212,6 +212,26 @@ async def _warn_text(u: dict, g: str, days: dict, start: float, end: float, left
     return text
 
 
+DONATE_GAP = 14 * 86400  # кнопку банки під пушем людина бачить не частіше
+DONATE_NEW = 7 * 86400  # і не в перший тиждень знайомства
+
+
+async def donate_due(u: dict) -> bool:
+    """Чи доречна «☕ Підтримати розробника» під цим пушем: лише спокійні (вечірній, ранковий), зрідка,
+    і не тоді, коли в людини темно чи в місті екстрені. Показали — donate_shown."""
+    now, uid = time.time(), u["uid"]
+    if now - (u.get("created") or 0) < DONATE_NEW or now - int(await db.kv_get(f"donate:{uid}") or 0) < DONATE_GAP:
+        return False
+    for x in await db.places(uid):
+        if await db.get_emergency(_prov(x)) or await db.kv_get(f"house:{x['id']}") or await card.known_dark(x["id"]):
+            return False
+    return True
+
+
+async def donate_shown(uid: int):
+    await db.kv_set(f"donate:{uid}", str(int(time.time())))
+
+
 async def _evening(bot: Bot, mine: list[dict], days: dict, dates: dict, emergency: bool, t: float):
     """🌙 «Завтра двома словами» — раз на вечір, щойно є графік на завтра. Завтра без відключень — новина лише тоді,
     коли сьогодні вони були. mine — адреси однієї людини в цього постачальника: усі одним повідомленням."""
@@ -234,7 +254,10 @@ async def _evening(bot: Bot, mine: list[dict], days: dict, dates: dict, emergenc
         lines += [outlook.tomorrow_text(tomorrow[g], g if len(p) > 1 else "") for g in p]
     if emergency:
         lines.append("🚨 Зараз діють екстрені, тож графік може не спрацювати.")
-    await _send(bot, u["id"], "\n".join(lines), cat=("evening", None), markup=kb.evening_kb(), head=False)
+    donate = await donate_due(u)
+    msg = await _send(bot, u["id"], "\n".join(lines), cat=("evening", None), markup=kb.evening_kb(donate), head=False)
+    if donate and msg:
+        await donate_shown(u["uid"])
     await asyncio.sleep(0.05)
 
 
@@ -902,7 +925,11 @@ async def morning_digest(bot: Bot):
     users = await db._all("SELECT * FROM users WHERE digest=1 AND notify_on=1 AND blocked=0")
     for u in users:
         try:
-            await _send(bot, u["id"], await digest_text(u), urgent=True, head=False)
+            donate = await donate_due({**u, "uid": u["id"]})
+            msg = await _send(bot, u["id"], await digest_text(u), urgent=True, head=False,
+                              markup=kb.main_menu(donate=True) if donate else None)
+            if donate and msg:
+                await donate_shown(u["id"])
         except Exception:
             log.exception("зведення %s", u["id"])
         await asyncio.sleep(0.05)

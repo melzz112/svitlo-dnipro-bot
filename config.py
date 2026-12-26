@@ -25,6 +25,9 @@ CARD_MODE = (os.getenv("CARD_MODE") or "admin").strip().lower()
 DISTRICT_ENABLED = (os.getenv("DISTRICT_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # «гасне твій район» (district.py)
 NEWYEAR_ENABLED = (os.getenv("NEWYEAR_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # привітання й передбачення (newyear.py)
 GAMES_URL = os.getenv("GAMES_URL", "").strip()  # https-адреса ігор (games/); порожньо — кнопок ігор немає
+# Банка monobank: кнопка «☕ Підтримати розробника» внизу налаштувань і зрідка під спокійними пушами
+# (notifier.donate_due); DONATE_URL= (порожньо) — кнопки немає
+DONATE_URL = os.getenv("DONATE_URL", "https://send.monobank.ua/jar/62bmDKWwHc").strip()
 CROWD_MIN = int(os.getenv("CROWD_MIN") or 3)
 # Аварії / «дали» / оголошення з Telegram-каналів (CHANNELS). Вимкнено: аварії по групі беремо лише з сайту ДТЕК.
 # Графіки з постів каналів (запасне джерело) і повідомлення людей у чатах працюють і без цього.

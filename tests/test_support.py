@@ -155,6 +155,21 @@ def test_menu_has_support_button():
     assert "🆘 Підтримка" in labels
 
 
+def test_donate_button_in_settings(monkeypatch):
+    """Банка — передостанній рядок налаштувань (і з кількома адресами); у меню, що йде під пушами про відключення, її немає."""
+    import config
+
+    url = "https://send.monobank.ua/jar/x"
+    u = {"grp": "1.1", "notify_on": 1, "notify_min": 15, "street": "вул. Робоча", "house": "1"}
+    monkeypatch.setattr(config, "DONATE_URL", url)
+    for places in (1, 2):
+        rows = keyboards.settings_kb(u, places).inline_keyboard
+        assert [b.url for b in rows[-2]] == [url] and [b.text for b in rows[-1]] == ["⬅️ Меню"]
+    assert not any(b.url for row in keyboards.main_menu().inline_keyboard for b in row)
+    monkeypatch.setattr(config, "DONATE_URL", "")
+    assert not any(b.url for row in keyboards.settings_kb(u).inline_keyboard for b in row)
+
+
 def test_commands_not_eaten_by_support_state():
     """Поки бот чекає звернення, /menu лишається командою, а фото — йде в підтримку."""
     flt = ~support.F.text.startswith("/")

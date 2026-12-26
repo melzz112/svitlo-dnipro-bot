@@ -14,6 +14,15 @@ def _games(b: InlineKeyboardBuilder, text: str, room: str = "") -> bool:
     return bool(GAMES_URL)
 
 
+def _donate(b: InlineKeyboardBuilder) -> bool:
+    """Посилання на банку; DONATE_URL порожній — кнопки немає."""
+    from config import DONATE_URL
+
+    if DONATE_URL:
+        b.button(text="☕ Підтримати розробника", url=DONATE_URL)
+    return bool(DONATE_URL)
+
+
 def game_invite_kb(room: str):
     b = InlineKeyboardBuilder()
     _games(b, "🃏 Сісти за стіл", room)
@@ -217,10 +226,10 @@ def _back(b: InlineKeyboardBuilder):
     b.button(text="⬅️ Меню", callback_data=Nav(to="menu"))
 
 
-def main_menu(pid: int | None = None, gift: bool = False, games: bool = False):
+def main_menu(pid: int | None = None, gift: bool = False, games: bool = False, donate: bool = False):
     """pid — меню під пушем про конкретну адресу людини, у якої їх кілька: «Зараз» і «Графік» — саме її.
     gift — новорічне передбачення (newyear.py): лише на екрані меню, не під пушами про відключення.
-    games — «🎲 Ігри», теж лише на екрані меню."""
+    games — «🎲 Ігри», теж лише на екрані меню. donate — банка, лише зрідка під ранковим зведенням."""
     b = InlineKeyboardBuilder()
     if gift:
         b.button(text="🔮 Моє передбачення", callback_data=Nav(to="fortune"))
@@ -231,7 +240,8 @@ def main_menu(pid: int | None = None, gift: bool = False, games: bool = False):
     b.button(text="⚙️ Налаштування", callback_data=Nav(to="settings"))
     b.button(text="🆘 Підтримка", callback_data=Nav(to="support"))
     games = games and _games(b, "🎲 Ігри")
-    b.adjust(*([1] if gift else []), 2, 1, 1, 2, *([1] if games else []))
+    donate = donate and _donate(b)
+    b.adjust(*([1] if gift else []), 2, 1, 1, 2, *([1] if games else []), *([1] if donate else []))
     return b.as_markup()
 
 
@@ -432,10 +442,12 @@ def notif_kb(user: dict):
     return b.as_markup()
 
 
-def evening_kb():
+def evening_kb(donate: bool = False):
     b = InlineKeyboardBuilder()
     b.button(text="📅 Графік на завтра", callback_data=Nav(to="sched", arg="tomorrow"))
     b.button(text="🔕 Не надсилати вечорами", callback_data=Toggle(what="evening_off"))
+    if donate:
+        _donate(b)
     b.adjust(1)
     return b.as_markup()
 
@@ -443,6 +455,15 @@ def evening_kb():
 def push_on_kb():
     b = InlineKeyboardBuilder()
     b.button(text="🔔 Увімкнути сповіщення", callback_data=Toggle(what="push_on"))
+    return b.as_markup()
+
+
+def _settings_end(b: InlineKeyboardBuilder, rows: list[int]):
+    """Низ налаштувань: тихе посилання на банку і «⬅️ Меню»."""
+    if _donate(b):
+        rows = rows + [1]
+    _back(b)
+    b.adjust(*rows, 1)
     return b.as_markup()
 
 
@@ -471,9 +492,7 @@ def settings_kb(user: dict, places: int = 1):
     b.button(text="🎛 Які сповіщення надсилати", callback_data=Nav(to="notif"))
     rows = [1, 1, 4, 1, 1, 1]
     if places > 1:
-        _back(b)
-        b.adjust(*rows, 1)
-        return b.as_markup()
+        return _settings_end(b, rows)
     if user.get("street") and user.get("house"):
         b.button(text=f"📍 {user['street']}, {user['house']}"[:60], callback_data=Nav(to="addr"))
         b.button(text="🔗 Мій датчик-близнюк", callback_data=Nav(to="twin"))
@@ -485,6 +504,4 @@ def settings_kb(user: dict, places: int = 1):
     if grp != "—":
         b.button(text="➕ Ще одна адреса: робота, батьки…", callback_data=Place(a="new"))
         rows += [1]
-    _back(b)
-    b.adjust(*rows, 1)
-    return b.as_markup()
+    return _settings_end(b, rows)

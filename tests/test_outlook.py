@@ -275,6 +275,44 @@ class EveningTests(Case):
         self.bot.reset_mock()
         self.assertEqual(await self.tick(), [])
 
+    async def donate(self, **user):
+        """Чи є банка під вечірнім пушем (кожен виклик — новий вечір)."""
+        await db.set_user(1, **{"created": 0, **user})
+        self.tomorrow = [Slot(8, 12)]
+        await db._exec("DELETE FROM sent")
+        self.bot.reset_mock()
+        self.assertEqual(len(await self.tick()), 1)
+        markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+        return any(b.url for r in markup.inline_keyboard for b in r)
+
+    async def test_donate_once_in_two_weeks(self):
+        self.assertTrue(await self.donate())
+        self.assertFalse(await self.donate())
+        await db.kv_set("donate:1", str(int(time.time()) - notifier.DONATE_GAP - 1))
+        self.assertTrue(await self.donate())
+
+    async def test_donate_not_for_newcomers(self):
+        self.assertFalse(await self.donate(created=int(time.time()) - 86400))
+        self.assertTrue(await self.donate())  # не показали — двотижнева пауза не почалась
+
+    async def test_donate_not_in_the_dark(self):
+        await db.kv_set("house:1", json.dumps({"start": "", "end": ""}))
+        self.assertFalse(await self.donate())
+        await db.kv_set("house:1", "")
+        await db.set_emergency("dtek", {"since": 1, "text": "", "source": "dtek"})
+        self.assertFalse(await self.donate())
+
+    async def test_donate_under_morning_digest(self):
+        await db.set_user(1, digest=1, created=0)
+        morning = datetime.now(TZ).replace(hour=notifier.DIGEST_HOUR, minute=3)
+        self.at(7.1)
+        with patch.object(notifier, "datetime", wraps=datetime) as dt:
+            dt.now.return_value = morning
+            await notifier.morning_digest(self.bot)
+        markup = self.bot.send_message.await_args.kwargs["reply_markup"]
+        self.assertTrue(markup.inline_keyboard[-1][0].url)
+        self.assertFalse(await self.donate())  # увечері того ж дня — вже ні
+
     async def test_switch_in_settings(self):
         labels = [b.text for r in kb.notif_kb({"mute": "evening"}).inline_keyboard for b in r]
         self.assertTrue(any(x.startswith("🔕") and "Завтра" in x for x in labels))
