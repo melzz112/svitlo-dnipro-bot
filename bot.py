@@ -7,6 +7,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat
 
 import admin
 import db
+import newyear
 import notifier
 import support
 from config import ADMIN_IDS, BOT_TOKEN
@@ -45,7 +46,8 @@ async def main():
         except Exception as e:  # адмін ще не писав боту
             logging.getLogger(__name__).warning("команди адміна %s: %r", uid, e)
     await admin.resume(bot)
-    background = [asyncio.create_task(notifier.loop(bot)), asyncio.create_task(admin.fill_names(bot))]  # noqa: F841
+    background = [asyncio.create_task(notifier.loop(bot)), asyncio.create_task(admin.fill_names(bot)),
+                  asyncio.create_task(newyear.run(bot))]  # noqa: F841
     await dp.start_polling(bot)
 
 

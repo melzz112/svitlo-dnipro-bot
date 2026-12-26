@@ -6,4 +6,5 @@ WORKDIR /app
 COPY *.py .
 COPY svitlobot_channels.json houses_geo.csv.gz ./
 COPY scripts/ scripts/
+COPY games/ games/
 CMD ["python", "bot.py"]

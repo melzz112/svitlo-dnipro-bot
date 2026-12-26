@@ -1,0 +1,3 @@
+{$GAMES_HOST} {
+	reverse_proxy games:8080
+}

@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import db  # noqa: E402
 import dtek_http  # noqa: E402
 import groups  # noqa: E402
+
+
+def _runner_without_debug(self):
+    """unittest вмикає asyncio debug: на кожну корутину — стек і тисячі звернень до файлів, набір іде втричі довше."""
+    self._asyncioRunner = asyncio.Runner(debug=False, loop_factory=getattr(self, "loop_factory", None))
+
+
+unittest.IsolatedAsyncioTestCase._setupAsyncioRunner = _runner_without_debug
 
 
 @pytest.fixture(autouse=True)

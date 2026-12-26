@@ -40,6 +40,10 @@ if docker compose --profile userbot ps --services --status running 2>/dev/null |
     docker compose --profile userbot build userbot
     docker compose --profile userbot up -d userbot
 fi
+if grep -q '^GAMES_HOST=.' .env; then  # ігри: окремі контейнери; перезапуск обриває партії, що йдуть
+    docker compose --profile games build games
+    docker compose --profile games up -d games caddy
+fi
 docker image prune -f >/dev/null
 
 i=0
@@ -48,5 +52,5 @@ until docker compose logs --since 2m bot 2>&1 | grep -q "Start polling"; do
     [ $i -gt 30 ] && { echo "бот не стартував за 60 с:"; docker compose logs --tail 30 bot; exit 1; }
     sleep 2
 done
-docker compose --profile userbot ps --format "{{.Service}} {{.Status}}"
+docker compose --profile userbot --profile games ps --format "{{.Service}} {{.Status}}"
 echo "готово: $(cat REVISION 2>/dev/null || echo '?')"

@@ -27,12 +27,13 @@ import groups as G
 import honest
 import keyboards as kb
 import nearby
+import newyear
 import stats
 from address import (norm_house, other_town, parse_text_address, reverse_geocode, street_core, street_matches,
                      street_options, street_type)
 from parse import clean_chat_text
 from providers import get_schedule_days
-from config import ADMIN_IDS, TZ
+from config import ADMIN_IDS, GAMES_URL, TZ
 from render import caption_fits, day_image, day_text, now_h, svitlofor_image
 from status import _site_group, dark_now, emergency_today, house_block, verdict
 
@@ -232,6 +233,8 @@ async def stats_denied(m: Message):
     log.warning("/stats від чужого користувача %s", m.from_user.id if m.from_user else None)  # відповіді немає
 
 
+GAME_ARG = "g_"  # t.me/bot?start=g_<код> — друг кличе за стіл (games/)
+GAME_TEXT = "🎲 <b>Тебе кличуть зіграти</b>\nДруг уже за столом і чекає 👇"
 SRC_NEW_SEC = 600  # мітку /start пишемо лише новій людині: щойно створена, групу ще не обирала
 
 
@@ -239,6 +242,7 @@ async def _remember_src(u: dict, text: str | None):
     """t.me/bot?start=ads → «/start ads»: запам'ятовуємо, звідки прийшла нова людина (для /stats)."""
     parts = (text or "").split(maxsplit=1)
     src = re.sub(r"[^\w-]", "", parts[1])[:32] if len(parts) > 1 else ""
+    src = "game" if src.startswith(GAME_ARG) else src  # код партії щоразу інший
     if src and not u.get("src") and not u.get("grp") and time.time() - (u.get("created") or 0) < SRC_NEW_SEC:
         await db.set_user(u["id"], src=src)
         u["src"] = src
@@ -258,7 +262,12 @@ async def start(m: Message, state: FSMContext):
     elif not u["grp"] and not _no_queue(u):
         await m.answer(await _pick_text(u), reply_markup=kb.groups_kb(None, _prov(u)))
     else:
-        await m.answer(await _menu(u["id"]), reply_markup=kb.main_menu())
+        await m.answer(await _menu(u["id"]), reply_markup=kb.main_menu(gift=newyear.menu_on(), games=True))
+    arg = (m.text or "").partition(" ")[2].strip()
+    if GAMES_URL and re.fullmatch(GAME_ARG + r"[0-9a-f]{10}", arg):
+        await m.answer(GAME_TEXT, reply_markup=kb.game_invite_kb(arg.removeprefix(GAME_ARG)))
+    if newyear.menu_on() and (m.text or "").split()[1:] == [newyear.SRC]:  # друг переслав передбачення
+        await m.answer(newyear.TEASER, reply_markup=newyear.open_kb())
     if not u["notify_on"] and not u.get("self_off") and (m.text or "").startswith("/start"):
         # давній запис: раніше блокування бота теж ставило notify_on=0 — чи це вибір людини, не знаємо, тож питаємо
         await m.answer(PUSH_OFF_TEXT, reply_markup=kb.push_on_kb())
@@ -316,7 +325,7 @@ async def set_group(cb: CallbackQuery, callback_data: kb.SetGroup, state: FSMCon
 async def menu(cb: CallbackQuery, state: FSMContext):
     await state.clear()
     await _me(cb)
-    await edit(cb, await _menu(cb.from_user.id), kb.main_menu())
+    await edit(cb, await _menu(cb.from_user.id), kb.main_menu(gift=newyear.menu_on(), games=True))
 
 
 @router.callback_query(kb.Nav.filter(F.to == "groups"))
@@ -1270,3 +1279,4 @@ async def inline_lookup(q: InlineQuery):
 import places  # noqa: E402 — «📍 Мої адреси»; сам бере edit / _hello звідси, тому наприкінці
 
 router.include_router(places.router)
+router.include_router(newyear.router)

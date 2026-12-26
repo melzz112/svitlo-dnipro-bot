@@ -23,6 +23,8 @@ ADMIN_IDS = [int(x) for x in _list("ADMIN_IDS") if x.lstrip("-").isdigit()]  # T
 # Жива картка відключення (card.py): admin — лише ADMIN_IDS (обкатка), all — усім, off — вимкнено
 CARD_MODE = (os.getenv("CARD_MODE") or "admin").strip().lower()
 DISTRICT_ENABLED = (os.getenv("DISTRICT_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # «гасне твій район» (district.py)
+NEWYEAR_ENABLED = (os.getenv("NEWYEAR_ENABLED") or "true").strip().lower() in ("1", "true", "yes")  # привітання й передбачення (newyear.py)
+GAMES_URL = os.getenv("GAMES_URL", "").strip()  # https-адреса ігор (games/); порожньо — кнопок ігор немає
 CROWD_MIN = int(os.getenv("CROWD_MIN") or 3)
 # Аварії / «дали» / оголошення з Telegram-каналів (CHANNELS). Вимкнено: аварії по групі беремо лише з сайту ДТЕК.
 # Графіки з постів каналів (запасне джерело) і повідомлення людей у чатах працюють і без цього.

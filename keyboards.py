@@ -1,12 +1,27 @@
 from aiogram.filters.callback_data import CallbackData
-from aiogram.types import CopyTextButton, KeyboardButton, ReplyKeyboardMarkup
+from aiogram.types import CopyTextButton, KeyboardButton, ReplyKeyboardMarkup, WebAppInfo
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 import groups as G
 
 
+def _games(b: InlineKeyboardBuilder, text: str, room: str = "") -> bool:
+    """Кнопка мінізастосунку з іграми (games/); GAMES_URL порожній — кнопки немає."""
+    from config import GAMES_URL
+
+    if GAMES_URL:
+        b.button(text=text, web_app=WebAppInfo(url=GAMES_URL.rstrip("/") + "/" + (f"?room={room}" if room else "")))
+    return bool(GAMES_URL)
+
+
+def game_invite_kb(room: str):
+    b = InlineKeyboardBuilder()
+    _games(b, "🃏 Сісти за стіл", room)
+    return b.as_markup()
+
+
 class Nav(CallbackData, prefix="nav"):
-    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del | support | outages
+    to: str  # menu | now | sched | chats | report | settings | groups | addr | addr_del | support | outages | fortune
     arg: str = ""
 
 
@@ -202,16 +217,21 @@ def _back(b: InlineKeyboardBuilder):
     b.button(text="⬅️ Меню", callback_data=Nav(to="menu"))
 
 
-def main_menu(pid: int | None = None):
-    """pid — меню під пушем про конкретну адресу людини, у якої їх кілька: «Зараз» і «Графік» — саме її."""
+def main_menu(pid: int | None = None, gift: bool = False, games: bool = False):
+    """pid — меню під пушем про конкретну адресу людини, у якої їх кілька: «Зараз» і «Графік» — саме її.
+    gift — новорічне передбачення (newyear.py): лише на екрані меню, не під пушами про відключення.
+    games — «🎲 Ігри», теж лише на екрані меню."""
     b = InlineKeyboardBuilder()
+    if gift:
+        b.button(text="🔮 Моє передбачення", callback_data=Nav(to="fortune"))
     b.button(text="⚡ Зараз", callback_data=Nav(to="now") if pid is None else Place(a="now", p=pnum(pid)))
     b.button(text="📅 Графік", callback_data=Nav(to="sched", arg="today") if pid is None else Place(a="sched", p=pnum(pid)))
     b.button(text="💬 Що пишуть у чатах", callback_data=Nav(to="chats"))
     b.button(text="🙋 У мене є / нема світла", callback_data=Nav(to="report"))
     b.button(text="⚙️ Налаштування", callback_data=Nav(to="settings"))
     b.button(text="🆘 Підтримка", callback_data=Nav(to="support"))
-    b.adjust(2, 1, 1, 2)
+    games = games and _games(b, "🎲 Ігри")
+    b.adjust(*([1] if gift else []), 2, 1, 1, 2, *([1] if games else []))
     return b.as_markup()
 
 
@@ -362,6 +382,7 @@ def card_kb(fresh: bool, more: bool, ask: bool, claim: str, url: str | None, nam
     rows.append(2 if more else 1)
     if more:
         b.button(text="⚡ Зараз", callback_data=_now_new(pid))
+    _games(b, "🎲 Пограти, поки темно")
     b.adjust(*rows, 1)
     return b.as_markup()
 
