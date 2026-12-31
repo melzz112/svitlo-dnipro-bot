@@ -12,7 +12,7 @@ import keyboards as kb
 import newyear
 from tests.fake_tg import ADMIN, DP, Chatting, FakeBot
 
-MIDNIGHT = newyear.START
+SEND_AT = newyear.START
 
 
 @pytest.fixture
@@ -32,10 +32,14 @@ def test_fortune_is_fixed_and_varied():
     assert len(set(newyear.FORTUNES)) == len(newyear.FORTUNES) == 60 and len(set(newyear.DEVICES)) == 25
 
 
-def test_menu_button_only_in_first_week():
-    assert not newyear.menu_on(MIDNIGHT - timedelta(seconds=1))
-    assert newyear.menu_on(MIDNIGHT) and newyear.menu_on(MIDNIGHT + timedelta(days=6, hours=23))
-    assert not newyear.menu_on(MIDNIGHT + timedelta(days=7))
+def test_greeting_is_at_23_kyiv():
+    assert newyear.START.isoformat() == "2026-12-31T23:00:00+02:00"
+
+
+def test_menu_button_from_greeting_to_january_7():
+    assert not newyear.menu_on(SEND_AT - timedelta(seconds=1))
+    assert newyear.menu_on(SEND_AT) and newyear.menu_on(newyear.MENU_UNTIL - timedelta(seconds=1))
+    assert not newyear.menu_on(newyear.MENU_UNTIL)
     texts = [b.text for row in kb.main_menu().inline_keyboard for b in row]
     assert not any("🔮" in t for t in texts)  # під пушами про відключення — без жартів
 
@@ -80,7 +84,7 @@ def test_sent_once_silently_and_only_to_willing(chat):
         for uid, kw in ((1, {}), (2, {"notify_on": 0}), (3, {"mute": "news"}), (4, {"blocked": 1}), (5, {})):
             await db.set_user(uid, grp="1.1", **kw)
         chat.bot.errors[("SendMessage", 5)] = TelegramForbiddenError(method=None, message="blocked")
-        night = lambda: MIDNIGHT  # noqa: E731
+        night = lambda: SEND_AT  # noqa: E731
         await newyear.send_all(chat.bot, night)
         await newyear.send_all(chat.bot, night)  # перезапуск уночі
         assert sorted(m.chat_id for m in chat.bot.of("SendMessage")) == [1, 5]
@@ -97,9 +101,9 @@ def test_nothing_after_noon(chat):
     asyncio.run(go())
 
 
-@pytest.mark.parametrize("start,sends", [(MIDNIGHT - timedelta(minutes=25), 1), (MIDNIGHT + timedelta(hours=3), 1),
+@pytest.mark.parametrize("start,sends", [(SEND_AT - timedelta(minutes=25), 1), (SEND_AT + timedelta(hours=3), 1),
                                          (newyear.SEND_UNTIL, 0)])
-def test_run_waits_for_midnight(monkeypatch, start, sends):
+def test_run_waits_for_start(monkeypatch, start, sends):
     clock, at = [start], []
 
     class Now(datetime):
@@ -117,4 +121,4 @@ def test_run_waits_for_midnight(monkeypatch, start, sends):
     monkeypatch.setattr(newyear.asyncio, "sleep", sleep)
     monkeypatch.setattr(newyear, "send_all", send_all)
     asyncio.run(newyear.run(None))
-    assert len(at) == sends and all(t >= MIDNIGHT for t in at)
+    assert len(at) == sends and all(t >= SEND_AT for t in at)

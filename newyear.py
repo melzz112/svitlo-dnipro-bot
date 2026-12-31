@@ -1,4 +1,4 @@
-"""Новорічний подарунок: привітання 1 січня о 00:00 і «🔮 Моє передбачення» — жартівливе, про світло, у кожного своє.
+"""Новорічний подарунок: привітання 31 грудня о 23:00 за Києвом і «🔮 Моє передбачення» — жартівливе, про світло, у кожного своє.
 
 Передбачення закріплене за людиною (зерно — її id). Черга відправки — broadcast_to з власним bid: перезапуск не дублює.
 Адмін дивиться все заздалегідь командою /newyear.
@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 router = Router()
 
 YEAR = 2027
-START = datetime(YEAR, 1, 1, tzinfo=TZ)
+START = datetime(YEAR - 1, 12, 31, 23, tzinfo=TZ)  # за годину до півночі: привітання, кнопка в меню, посилання для друга
 SEND_UNTIL = datetime(YEAR, 1, 1, 12, tzinfo=TZ)  # бот лежав усю ніч — після полудня вже не вітаємо
 MENU_UNTIL = datetime(YEAR, 1, 8, tzinfo=TZ)  # кнопка в меню — по 7 січня включно
 BID = -YEAR  # «номер розсилки» в broadcast_to; справжні розсилки адміна — додатні
@@ -169,12 +169,12 @@ async def show(cb: CallbackQuery, bot: Bot):
 
 @router.message(Command("newyear"), lambda m: m.from_user and m.from_user.id in ADMIN_IDS)
 async def preview(m: Message):
-    """Адміну: саме те, що люди отримають опівночі."""
+    """Адміну: саме те, що люди отримають о 23:00."""
     await m.answer(GREETING, reply_markup=open_kb())
 
 
 async def _send_one(bot: Bot, uid: int) -> str:
-    """-> sent | blocked | failed. Завжди без звуку: опівночі хтось уже спить."""
+    """-> sent | blocked | failed. Завжди без звуку: о 23:00 хтось уже спить."""
     for _ in range(3):
         try:
             await bot.send_message(uid, GREETING, reply_markup=open_kb(), disable_notification=True)
@@ -207,7 +207,7 @@ async def send_all(bot: Bot, now=lambda: datetime.now(TZ)):
 
 
 async def run(bot: Bot):
-    """Фонова задача bot.py: чекає півночі й вітає. Перезапуск уночі — дошле решті."""
+    """Фонова задача bot.py: чекає START (23:00) й вітає. Перезапуск уночі — дошле решті."""
     while NEWYEAR_ENABLED and (now := datetime.now(TZ)) < SEND_UNTIL:
         if now >= START:
             try:
