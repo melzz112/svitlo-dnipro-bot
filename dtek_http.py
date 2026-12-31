@@ -184,7 +184,7 @@ class _LocalProxy:
                 return
             cw.write(resp)
             await cw.drain()
-            await asyncio.gather(_pipe(cr, uw), _pipe(cw, ur))
+            await asyncio.gather(_pipe(cr, uw), _pipe(ur, cw))
         except (asyncio.LimitOverrunError, ConnectionError, asyncio.IncompleteReadError):
             pass
         finally:
