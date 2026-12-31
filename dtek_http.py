@@ -344,6 +344,7 @@ def _loop():
 
 
 _browser_loop: asyncio.AbstractEventLoop | None = None
+_local_proxies: list[_LocalProxy] = []  # живі містки: тримаємо посилання, щоб GC не закрив сервер завчасно
 
 
 async def _launch_browser() -> BrowserSession:
@@ -354,11 +355,14 @@ async def _launch_browser() -> BrowserSession:
     # З проксі: новий sessid перед кожним запуском — кукі, які збере браузер, будуть для цього ж вихідного IP,
     # а reset() нижче перестворить curl-сесію з уже новим proxy_url() і тими самими кукі.
     proxy_arg = None
+    lproxy = None
     if DTEK_PROXY:
         rotate_proxy_session()
         # Chromium не вміє логін:пароль у URL проксі — тільки Basic-заголовок. Локальний місток
         # додає його, коли проксідує CONNECT до DataImpulse; curl_cffi йде напряму через проксі.
-        proxy_arg = await _LocalProxy(DTEK_PROXY).start()
+        lproxy = _LocalProxy(DTEK_PROXY)
+        _local_proxies.append(lproxy)  # тримати посилання: інакше GC закриває сервер із незавершеними задачами
+        proxy_arg = await lproxy.start()
     proxy = proxy_url()
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
     browser = None
@@ -385,10 +389,16 @@ async def _launch_browser() -> BrowserSession:
             try:
                 res = browser.stop()
                 if inspect.isawaitable(res):
-                    await res
+                    # stop() корoutine браузера — виконуємо на тій самій події, де він жив (_loop)
+                    await asyncio.wait_for(asyncio.run_coroutine_threadsafe(res, _loop()), 30)
             except Exception as e:  # pragma: no cover
                 log.warning("ДТЕК: браузер не закрився чисто: %r", e)
             _forget_browser(nodriver(), browser)
+        if lproxy is not None:
+            try:
+                lproxy._server.close()
+            except Exception:
+                pass
         shutil.rmtree(profile, ignore_errors=True)
 
 
