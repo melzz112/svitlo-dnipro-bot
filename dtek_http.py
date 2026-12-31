@@ -30,6 +30,7 @@ headless Chromium (nodriver), відкриває сторінку відключ
 """
 import asyncio
 import base64
+import contextlib
 import json as _json
 import logging
 import os
@@ -252,6 +253,7 @@ BROWSER_ENABLED = DTEK_BROWSER_SESSION_ENABLED  # і з проксі теж: б�
 BROWSER_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--lang=uk-UA",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio"]
 WAIT_SEC = (5.0, 8.0)  # скільки чекати фонову JS-ініціалізацію сторінки
+BROWSER_EXIT_SEC = 10  # стільки чекаємо, поки Chromium вийде сам; далі — kill
 
 
 @dataclass
@@ -336,19 +338,13 @@ def _csrf(html: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _launch_browser_sync(profile: str, proxy_arg: str | None):
-    """Синхронний запуск браузера у власному потоці (nodriver сам ставить asyncio-подію,
-    asyncio.run_coroutine_threadsafe з петлі бота туди не пускати)."""
-    import nodriver as uc
-
-    async def _run():
-        args = list(BROWSER_ARGS)
-        if proxy_arg:
-            args.append(f"--proxy-server={proxy_arg}")
-        return await uc.start(headless=True, browser_executable_path=CHROME_EXECUTABLE_PATH,
-                              browser_args=args, user_data_dir=profile, sandbox=False, lang="uk-UA")
-
-    return asyncio.run_coroutine_threadsafe(_run(), _loop()).result(120)
+async def _start_browser(profile: str, proxy_arg: str | None):
+    """Запуск Chromium. Лише на _loop(): nodriver прив'язує процес і з'єднання до петлі, де його запущено."""
+    args = list(BROWSER_ARGS)
+    if proxy_arg:
+        args.append(f"--proxy-server={proxy_arg}")
+    return await nodriver().start(headless=True, browser_executable_path=CHROME_EXECUTABLE_PATH,
+                                  browser_args=args, user_data_dir=profile, sandbox=False, lang="uk-UA")
 
 
 def _loop():
@@ -389,17 +385,48 @@ async def _harvest(browser) -> BrowserSession:
                           sess=(_proxy_session if DTEK_PROXY else ""))
 
 
+async def _close_browser(profile: str):
+    """Закрити браузер з цим профілем, якщо процес узагалі з'явився. Лише на _loop(). Шукаємо в реєстрі nodriver,
+    бо start() може не повернути браузер (не достукався до Chromium або вийшов час), а процес уже працює."""
+    uc = nodriver()
+    for browser in [b for b in _registry(uc) if b.config.user_data_dir == profile]:
+        try:
+            await _stop_browser(browser)
+        finally:
+            _registry(uc).discard(browser)
+
+
 async def _stop_browser(browser):
-    """Закрити браузер. Лише на _loop(): stop() синхронна і лишає aclose() задачею на поточній петлі, а та чекає
-    слухача з'єднання, створеного на _loop(), — з петлі бота це «attached to a different loop»."""
+    """stop() синхронна і лишає aclose() задачею на поточній петлі, а та чекає слухача з'єднання, створеного на
+    _loop(), — з петлі бота це «attached to a different loop». Далі чекаємо, поки процес справді вийде."""
+    process = browser._process  # stop() може його забути
     before = asyncio.all_tasks()
-    browser.stop()
-    closing = asyncio.all_tasks() - before  # aclose(): добиває слухача і закриває сокет
-    if closing:
-        done, _ = await asyncio.wait(closing, timeout=10)
-        for t in done:
-            if not t.cancelled() and t.exception():
-                log.warning("ДТЕК: з'єднання з браузером не закрилось чисто: %r", t.exception())
+    try:
+        browser.stop()
+        closing = asyncio.all_tasks() - before  # aclose(): добиває слухача і закриває сокет
+        if closing:
+            done, _ = await asyncio.wait(closing, timeout=BROWSER_EXIT_SEC)
+            for t in done:
+                if not t.cancelled() and t.exception():
+                    log.warning("ДТЕК: з'єднання з браузером не закрилось чисто: %r", t.exception())
+        if process is not None:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(process.wait(), BROWSER_EXIT_SEC)
+    finally:
+        if process is not None and process.returncode is None:
+            log.warning("ДТЕК: Chromium не вийшов сам — вбиваємо")
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+
+
+async def _remove_profile(profile: str):
+    """Дочірні процеси Chromium можуть ще мить дописувати профіль, тож одного rmtree замало."""
+    for _ in range(20):
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.exists(profile):
+            return
+        await asyncio.sleep(0.1)
+    log.warning("ДТЕК: профіль браузера не прибрано: %s", profile)
 
 
 async def _launch_browser() -> BrowserSession:
@@ -418,27 +445,23 @@ async def _launch_browser() -> BrowserSession:
         lproxy = _LocalProxy(DTEK_PROXY)
         proxy_arg = await lproxy.start()
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
-    browser = None
     try:
         async with asyncio.timeout(DTEK_BROWSER_TIMEOUT_SEC):  # закриття — поза лімітом: інакше він обірве прибирання
-            browser = await asyncio.to_thread(_launch_browser_sync, profile, proxy_arg)
+            browser = await _on_browser_loop(_start_browser(profile, proxy_arg))
             return await _on_browser_loop(_harvest(browser))
     finally:
         # вкладені finally: викликач може скасувати нас посеред закриття (asyncio.timeout у providers.py),
         # а профіль, місток і реєстр nodriver треба прибрати однаково
         try:
-            if browser is not None:
-                await asyncio.wait_for(_on_browser_loop(_stop_browser(browser)), 30)
+            await asyncio.wait_for(_on_browser_loop(_close_browser(profile)), 30)
         except Exception as e:  # pragma: no cover
             log.warning("ДТЕК: браузер не закрився чисто: %r", e)
         finally:
-            if browser is not None:
-                _forget_browser(nodriver(), browser)
             try:
                 if lproxy is not None:
                     await lproxy.close()
             finally:
-                shutil.rmtree(profile, ignore_errors=True)
+                await _remove_profile(profile)
 
 
 def nodriver():
@@ -446,21 +469,14 @@ def nodriver():
     return uc
 
 
-def _forget_browser(uc, browser):
+def _registry(uc) -> set:
     """nodriver кладе кожен браузер у глобальний util.__registered__instances__ і після stop() не прибирає:
     з ним у пам'яті лишаються вкладки, з'єднання й розібрана сторінка — ~10 МБ на запуск (за добу — сотні МБ)."""
     try:
-        registry = uc.util.get_registered_instances()
+        return uc.util.get_registered_instances()
     except AttributeError:
-        try:
-            from nodriver.core import util as nd_util
-            registry = nd_util.get_registered_instances()
-        except Exception:
-            return
-    try:
-        registry.discard(browser)
-    except Exception:  # pragma: no cover
-        pass
+        from nodriver.core import util as nd_util
+        return nd_util.get_registered_instances()
 
 
 async def _plain_user_agent(tab):

@@ -34,6 +34,9 @@ class FakeNodriver(types.ModuleType):
         self.registry = set()  # як nodriver.util.__registered__instances__
         self.util = types.SimpleNamespace(get_registered_instances=lambda: self.registry)
         self.fail_get = fail_get
+        self.start_sec = 0.05  # браузер стартує не миттєво — інші виклики встигають прийти
+        self.start_error: Exception | None = None  # процес є, а nodriver до нього не достукався
+        self.exit_sec = 0.0  # скільки Chromium ще живе (і пише у профіль) після terminate()
         self.close_sec = 0.05  # справжній aclose() ще закриває вебсокет — це не миттєво
         self.starts = self.active = self.max_active = self.stops = 0
         self.profiles: list[str] = []
@@ -54,10 +57,12 @@ class FakeNodriver(types.ModuleType):
         self.max_active = max(self.max_active, self.active)
         self.kwargs.append(kw)
         self.profiles.append(kw["user_data_dir"])
-        await asyncio.sleep(0.05)  # браузер стартує не миттєво — інші виклики встигають прийти
-        b = _Browser(self)
+        b = _Browser(self, kw["user_data_dir"])
         self.browsers.append(b)
-        self.registry.add(b)  # nodriver реєструє кожен браузер і після stop() сам не прибирає
+        self.registry.add(b)  # nodriver реєструє браузер одразу з процесом і після stop() сам не прибирає
+        await asyncio.sleep(self.start_sec)
+        if self.start_error:
+            raise self.start_error
         return b
 
 
@@ -97,9 +102,39 @@ class _Cookies:
         return list(self.nd.cookie_list)
 
 
+class _Process:
+    """asyncio.subprocess.Process Chromium: після terminate() ще exit_sec дописує профіль і лише тоді виходить."""
+
+    def __init__(self, nd, profile):
+        self.nd, self.profile = nd, profile
+        self.returncode = None
+        self.exited = asyncio.Event()
+        self.killed = False
+
+    def _exit(self, code):
+        if self.returncode is None:
+            os.makedirs(os.path.join(self.profile, "Default"), exist_ok=True)
+            self.returncode = code
+            self.nd.active -= 1
+            self.exited.set()
+
+    def terminate(self):
+        asyncio.get_running_loop().call_later(self.nd.exit_sec, self._exit, -15)
+
+    def kill(self):
+        self.killed = True
+        self._exit(-9)
+
+    async def wait(self):
+        await self.exited.wait()
+        return self.returncode
+
+
 class _Browser:
-    def __init__(self, nd):
+    def __init__(self, nd, profile):
         self.nd = nd
+        self.config = types.SimpleNamespace(user_data_dir=profile)
+        self._process = _Process(nd, profile)
         self.cookies = _Cookies(nd)
         self._listener_task = self.listener = asyncio.create_task(asyncio.Event().wait())  # Connection.aopen()
         self.closing: asyncio.Task | None = None
@@ -123,7 +158,7 @@ class _Browser:
         self.nd.seen("stop")
         self.closing = asyncio.get_event_loop().create_task(self.aclose())
         self.nd.stops += 1
-        self.nd.active -= 1
+        self._process.terminate()
 
 
 class BrowserCase(unittest.IsolatedAsyncioTestCase):
@@ -288,6 +323,46 @@ class CleanupInterruptedTests(BrowserCase):
         port = int(nd.kwargs[0]["browser_args"][-1].rsplit(":", 1)[1])
         with self.assertRaises(OSError):
             await asyncio.open_connection("127.0.0.1", port)
+
+
+class NothingLeftTests(BrowserCase):
+    """Після запуску не лишається ні процесу Chromium, ні профілю — хоч би як запуск закінчився."""
+
+    async def assert_nothing_left(self, nd):
+        await asyncio.sleep(0.5)  # запізнілий запис у профіль теж мав би вже статися
+        self.assertEqual((nd.starts, nd.stops, nd.active), (1, 1, 0))
+        self.assertEqual(nd.registry, set())
+        self.assertFalse(os.path.exists(nd.profiles[0]))
+
+    async def test_profile_removed_only_after_chromium_exits(self):
+        nd = self.use(FakeNodriver())
+        nd.exit_sec = 0.3
+        self.assertIsNotNone(await dtek_http.refresh_browser_session())
+        await self.assert_nothing_left(nd)
+        self.assertFalse(nd.browsers[0]._process.killed)  # вийшов сам — не вбиваємо
+
+    async def test_chromium_ignoring_terminate_is_killed(self):
+        nd = self.use(FakeNodriver())
+        nd.exit_sec = 3600
+        with patch.object(dtek_http, "BROWSER_EXIT_SEC", 0.2):
+            self.assertIsNotNone(await dtek_http.refresh_browser_session())
+        await self.assert_nothing_left(nd)
+        self.assertTrue(nd.browsers[0]._process.killed)
+
+    async def test_start_slower_than_the_limit(self):
+        nd = self.use(FakeNodriver())
+        nd.start_sec = 1
+        with patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 0.7), self.assertLogs("dtek_http", "WARNING"):
+            self.assertIsNone(await dtek_http.refresh_browser_session())
+        await self.assert_nothing_left(nd)
+
+    async def test_nodriver_could_not_connect(self):
+        """nodriver здається («Failed to connect to browser»), а процес за собою не закриває."""
+        nd = self.use(FakeNodriver())
+        nd.start_error = Exception("Failed to connect to browser")
+        with self.assertLogs("dtek_http", "WARNING"):
+            self.assertIsNone(await dtek_http.refresh_browser_session())
+        await self.assert_nothing_left(nd)
 
 
 class CurlTests(BrowserCase):
