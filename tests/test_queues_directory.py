@@ -231,6 +231,32 @@ class GentlePollTests(DbCase):
         streets, *_ = await notifier.subscriber_streets()
         self.assertIn(names[0], streets[:3])  # те, що не відповіло, — серед перших наступного разу
 
+    async def _streets_checked_in_order(self, n: int) -> list[str]:
+        """n вулиць підписників; що більший номер, то свіжіша перевірка."""
+        names = [f"вул. Тестова {i}" for i in range(n)]
+        for i, st in enumerate(names):
+            await db.set_user(100 + i, grp="1.1", provider="dtek", street=st, house="1")
+        await db.kv_set(notifier.STREET_TS_KEY, json.dumps({st: 1000 + i for i, st in enumerate(names)}))
+        return names
+
+    async def test_streets_with_outage_are_checked_every_time(self):
+        """Де в підписника зараз нема світла — щозаходу, і не коштом черги решти."""
+        n = notifier.MAX_USER_STREETS
+        names = await self._streets_checked_in_order(3 * n)
+        await db.kv_set(f"house:{100 + 3 * n - 1}", json.dumps({"start": "", "end": ""}))  # щойно перевірена
+        await db.kv_set("house:100", json.dumps({"start": "", "end": ""}))  # і так перша в черзі
+        streets, *_ = await notifier.subscriber_streets()
+        self.assertEqual(streets[0], names[-1])
+        self.assertEqual(sorted(streets[1:]), sorted(names[:n]))  # звичайні 30 найдавніших — усі на місці
+
+    async def test_mass_outage_does_not_blow_up_the_round(self):
+        n = notifier.MAX_USER_STREETS
+        names = await self._streets_checked_in_order(3 * n)
+        for i in range(3 * n):
+            await db.kv_set(f"house:{100 + i}", json.dumps({"start": "", "end": ""}))
+        streets, *_ = await notifier.subscriber_streets()
+        self.assertEqual(set(streets), set(names[:n + notifier.MAX_OUT_STREETS]))  # додаткові — теж найдавніші
+
     async def test_polls_only_subscriber_streets(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         await db.set_user(2, provider="dtek", street="вул. Робоча", house="5")  # без черги
@@ -486,6 +512,49 @@ class PollSoonTests(DbCase):
             self.assertGreater(notifier._site_next - time.monotonic(), 450)  # планова — за розкладом, не зсунулась
         self.assertIsNotNone(await db.kv_get("house_seen:1"))
 
+    async def _urgent_check(self, **probe):
+        """Людина відкрила «Зараз», планова перевірка — аж за 500 с. -> (probe, планова через … с)."""
+        probe = AsyncMock(**probe)
+        with patch.object(dtek_site, "probe", probe), \
+                patch.multiple(notifier, _site_next=time.monotonic() + 500, SOURCE="dtek", CITY="dnipro"), \
+                patch.object(notifier.providers, "set_notice"):
+            dtek_site.poll_soon("вул. Березинська")
+            await notifier.site_check(AsyncMock())
+            return probe, notifier._site_next - time.monotonic()
+
+    async def test_silent_street_on_request_is_not_a_dead_site(self):
+        """Сайт живий, але саме по цій вулиці каже result=false (як по Липовій): це не привід 30 хв вважати, що
+        сайт лежить, і відсувати перевірку всіх інших."""
+        await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
+        await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()) - 60}))
+        probe, left = await self._urgent_check(side_effect=ValueError("не віддав жодного будинку"))
+        self.assertEqual(probe.await_count, 1)
+        self.assertGreater(left, 450)
+        self.assertLessEqual(left, 500)
+        self.assertFalse(await dtek_site.site_blocked())
+
+    async def test_refusal_on_request_still_pauses(self):
+        await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
+
+        async def refused(*a):
+            dtek_http.backoff("антибот")
+            raise ValueError("не віддав жодного будинку")
+
+        _, left = await self._urgent_check(side_effect=refused)
+        self.assertGreater(left, 1700)
+        self.assertTrue(await dtek_site.site_blocked())
+
+    async def test_request_already_answered_by_running_round(self):
+        """Відкрив «Зараз» під час обходу, який саме дійшов до цієї вулиці, — вдруге сайт не питаємо."""
+        await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
+        await db.kv_set("house_seen:1", json.dumps({"kind": None, "ts": int(time.time()) - 60}))
+        probe, _ = await self._urgent_check(side_effect=AssertionError)
+        self.assertEqual(probe.await_count, 0)
+        await db.set_user(2, grp="14.1", provider="dtek", street="вул. Березинська", house="45")  # про неї ще не знаємо
+        with patch.object(notifier, "_site_last", -1e9):
+            probe, _ = await self._urgent_check(side_effect=ValueError("тест"))
+        self.assertEqual(probe.await_count, 1)
+
     async def test_now_screen_asks_for_own_street_and_uses_city_sweep(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()) - 60}))
@@ -502,6 +571,30 @@ class PollSoonTests(DbCase):
         block = await status.house_block(await db.get_user(1), ask=True)
         self.assertIn("Екстрене відключення до <b>18:00", block)
         self.assertIn("щойно", block)
+        self.assertFalse(dtek_site.take_poll_soon())
+
+    async def test_now_screen_refreshes_data_older_than_five_minutes(self):
+        await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
+        u = await db.get_user(1)
+        await db.kv_set("site_probe", json.dumps({"ok": True, "ts": int(time.time()) - 60}))
+
+        async def seen(minutes):
+            await db.kv_set("house_seen:1", json.dumps({"kind": None, "ts": int(time.time()) - minutes * 60 - 5}))
+
+        await seen(15)
+        block = await status.house_block(u, ask=True)
+        self.assertIn("15 хв тому, оновлюю", block)
+        self.assertIn("Відключень немає", block)  # що знаємо — показуємо одразу
+        self.assertTrue(dtek_site.take_poll_soon())
+        self.assertEqual(dtek_site.take_urgent(30), ["вул. Березинська"])
+        self.assertNotIn("оновлюю", await status.house_block(u))  # зведення (не людина відкрила) — без запиту
+        self.assertFalse(dtek_site.take_poll_soon())
+        await seen(3)
+        self.assertNotIn("оновлюю", await status.house_block(u, ask=True))  # свіже — сайт не смикаємо
+        self.assertFalse(dtek_site.take_poll_soon())
+        await seen(15)
+        with patch.object(dtek_site, "site_blocked", AsyncMock(return_value=True)):
+            self.assertNotIn("оновлюю", await status.house_block(u, ask=True))  # сайт не пускає — не обіцяємо
         self.assertFalse(dtek_site.take_poll_soon())
 
     async def test_now_screen_says_real_next_check(self):

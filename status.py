@@ -410,6 +410,7 @@ async def verdict(grp: str, provider: str, brief: bool = False) -> str:
 
 # підсумок по групі (оновлюється щохвилини обходом і кожною перевіркою) свіжий весь інтервал опитування + 10 хв
 FRESH_SEC = (DTEK_POLL_INTERVAL_SEC or 15 * 60) + 10 * 60
+ASK_SEC = 5 * 60  # людина відкрила «Зараз», а її будинок перевіряли давніше — показуємо, що є, і перевіряємо ще раз
 
 
 async def _site_probe() -> dict | None:
@@ -483,7 +484,7 @@ async def house_seen(user: dict) -> dict | None:
 async def house_block(user: dict, ask: bool = False) -> str | None:
     """Перший блок «Зараз» для того, хто вказав адресу: що сайт ДТЕК каже саме про його будинок.
     Беремо найсвіжіше: перевірку вулиць підписників чи обхід міста. ask — людина сама відкрила «Зараз»:
-    якщо дані старі, просимо позапланову перевірку її вулиці (відповідь — приблизно за хвилину)."""
+    якщо даним понад 5 хв, просимо позапланову перевірку її вулиці (відповідь — за пару хвилин: чекаємо кінця обходу, що йде)."""
     import dtek_site
 
     if not user.get("street") or not user.get("house") or (user.get("provider") or "dtek") != "dtek":
@@ -514,7 +515,12 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
             return f"🏠 <b>{addr}</b>\n⏳ Востаннє перевіряв на сайті ДТЕК о {ago} — {when}"
         return f"🏠 <b>{addr}</b>\n⏳ Ще не перевіряв на сайті ДТЕК — {when}"
     ago = int(now.timestamp() - seen["ts"]) // 60
-    checked = f" <i>· {f'{ago} хв тому' if ago else 'щойно'}</i>"
+    asked = (ask and DTEK_POLL_INTERVAL_SEC and now.timestamp() - seen["ts"] > ASK_SEC
+             and not await dtek_site.site_blocked())
+    if asked:
+        dtek_site.poll_soon(user["street"])
+    renew = ", оновлюю — глянь за пару хвилин" if asked else ""
+    checked = f" <i>· {f'{ago} хв тому' if ago else 'щойно'}{renew}</i>"
     hours = await _outage_hours(user["id"], now)
     end = re.match(r"(\d{1,2}:\d{2})(?:\s+(\d{2}\.\d{2}))?", seen.get("end") or "")
     until = f" до <b>{_short_until(' '.join(x for x in end.groups() if x), now)}</b>" if end else ""

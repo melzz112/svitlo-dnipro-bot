@@ -585,6 +585,7 @@ async def emergency_check(bot: Bot):
 _site_next = 0.0
 _site_warned = 0.0
 MAX_USER_STREETS = 30  # скільки вулиць підписників перевіряти за раз (решта — наступного разу: найдавніші першими)
+MAX_OUT_STREETS = 10  # і ще стільки понад це — де в підписника зараз нема світла: щоб швидко сказати «дали»
 STREET_TS_KEY = "user_street_ts"  # {вулиця: коли сайт востаннє віддав по ній будинки}
 
 
@@ -620,7 +621,10 @@ async def subscriber_streets(urgent: list[str] = (), only_urgent: bool = False
     user_streets = list(dict.fromkeys(u["street"] for u in addr_users))
     if len(user_streets) > MAX_USER_STREETS:  # найдавніше перевірені першими — так за кілька заходів обійдемо всі
         checked = json.loads(await db.kv_get(STREET_TS_KEY) or "{}")
-        user_streets = sorted(user_streets, key=lambda st: checked.get(st, 0))[:MAX_USER_STREETS]
+        queue = sorted(user_streets, key=lambda st: checked.get(st, 0))
+        out = {u["street"] for u in addr_users if await db.kv_get(f"house:{u['id']}")}
+        extra = [st for st in queue[MAX_USER_STREETS:] if st in out][:MAX_OUT_STREETS]
+        user_streets = extra + queue[:MAX_USER_STREETS]
     pending = await db.users_addr_pending()
     cands = {u["id"]: await dtek_site.street_candidates(u["addr_q"].partition("|")[0]) for u in pending}
     pending_streets = [st for c in cands.values() for st in c]
@@ -653,6 +657,12 @@ async def _set_next(at_monotonic: float):
 _STATE_LOCK = asyncio.Lock()
 
 
+async def _answered(street: str, addr_users: list[dict]) -> bool:
+    """Поки людина чекала, обхід уже перевірив цю вулицю для всіх її підписників — вдруге сайт не питаємо."""
+    seen = [json.loads(await db.kv_get(f"house_seen:{u['id']}") or "null") for u in addr_users if u["street"] == street]
+    return bool(seen) and all(s and time.time() - s.get("ts", 0) <= status.ASK_SEC for s in seen)
+
+
 async def site_check(bot: Bot):
     """Сайт ДТЕК, «Перевірити адресу» — бережно: раз на 10 хв (під час аварій — 5), лише вулиці з
     підписниками, 3–5 с між запитами; відмова сайту -> DTEK_BACKOFF_SEC тиші. Людина щойно вказала адресу —
@@ -673,6 +683,9 @@ async def site_check(bot: Bot):
         await _set_next(time.monotonic() + DTEK_POLL_INTERVAL_SEC)
     # позапланова (людина вказала адресу / відкрила «Зараз» зі старими даними) — лише ці вулиці, графік заходів не чіпаємо
     urgent = dtek_site.take_urgent(MAX_USER_STREETS)
+    if urgent and not regular:
+        everyone = await db.users_with_address()
+        urgent = [st for st in urgent if not await _answered(st, everyone)]
     streets, addr_users, pending, cands = await subscriber_streets(urgent, only_urgent=not regular)
     if not streets:
         return  # підписників з адресою немає — сайт не смикаємо зовсім
@@ -680,6 +693,10 @@ async def site_check(bot: Bot):
     try:
         probe = await dtek_site.probe(streets)
     except dtek_http.ERRORS as e:
+        if not regular and isinstance(e, ValueError) and not dtek_http.backoff_left():
+            # сайт відповідає, просто по цих вулицях даних не дає — це не «сайт лежить»: планову не відсуваємо
+            log.warning("сайт ДТЕК: позапланово без відповіді: %s", ", ".join(streets))
+            return
         await _set_next(time.monotonic() + max(dtek_http.backoff_left(), DTEK_POLL_INTERVAL_SEC))
         log.warning("сайт ДТЕК: перевірка адрес не вдалась: %r", e)
         await health.mark("dtek", False, repr(e))
@@ -1067,7 +1084,7 @@ async def honest_step(bot: Bot):
 
 
 async def _site_loop(bot: Bot, pause: float, first_done: asyncio.Event):
-    """site_check окремо від решти: обхід до 30 вулиць з паузами 3–5 с триває хвилини, а пуш датчика має йти одразу."""
+    """site_check окремо від решти: обхід до 40 вулиць з паузами 3–5 с триває хвилини, а пуш датчика має йти одразу."""
     while True:
         try:
             await site_check(bot)
