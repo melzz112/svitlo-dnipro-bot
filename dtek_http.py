@@ -149,6 +149,10 @@ class _LocalProxy:
         self.host, _, self.port = hostport.partition(":")
         self.port = int(self.port or 823)
         self._server: asyncio.AbstractServer | None = None
+        # Chromium закрив з'єднання — asyncio забуває задачу _client, хоч та ще чекає DataImpulse, і GC знищує її
+        # посеред роботи («Task was destroyed but it is pending!»). Тому тримаємо посилання самі, до close().
+        self._tasks: set[asyncio.Task] = set()
+        self._closed = False
 
     async def start(self) -> str:
         """Слухати 127.0.0.1 і повернути адресу для --proxy-server."""
@@ -156,8 +160,23 @@ class _LocalProxy:
             self._server = await asyncio.start_server(self._client, "127.0.0.1", 0)
         return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
 
+    async def close(self):
+        """Браузер закрито: не слухаємо і обриваємо з'єднання, що лишились (обидва боки закриває _client)."""
+        self._closed = True
+        if self._server is not None:
+            self._server.close()
+        tasks = list(self._tasks)
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _client(self, cr, cw):
+        task = asyncio.current_task()
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
         try:
+            if self._closed:  # з'єднання прийняли перед самим close(), а задача почалась уже після нього
+                return
             line = await cr.readuntil(b"\r\n")
             if not line.startswith(b"CONNECT"):
                 cw.write(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
@@ -343,7 +362,6 @@ def _loop():
 
 
 _browser_loop: asyncio.AbstractEventLoop | None = None
-_local_proxies: list[_LocalProxy] = []  # живі містки: тримаємо посилання, щоб GC не закрив сервер завчасно
 
 
 def _on_browser_loop(coro) -> asyncio.Future:
@@ -398,26 +416,29 @@ async def _launch_browser() -> BrowserSession:
         # Chromium не вміє логін:пароль у URL проксі — тільки Basic-заголовок. Локальний місток
         # додає його, коли проксідує CONNECT до DataImpulse; curl_cffi йде напряму через проксі.
         lproxy = _LocalProxy(DTEK_PROXY)
-        _local_proxies.append(lproxy)  # тримати посилання: інакше GC закриває сервер із незавершеними задачами
         proxy_arg = await lproxy.start()
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
     browser = None
     try:
-        browser = await asyncio.to_thread(_launch_browser_sync, profile, proxy_arg)
-        return await _on_browser_loop(_harvest(browser))
+        async with asyncio.timeout(DTEK_BROWSER_TIMEOUT_SEC):  # закриття — поза лімітом: інакше він обірве прибирання
+            browser = await asyncio.to_thread(_launch_browser_sync, profile, proxy_arg)
+            return await _on_browser_loop(_harvest(browser))
     finally:
-        if browser is not None:
-            try:
+        # вкладені finally: викликач може скасувати нас посеред закриття (asyncio.timeout у providers.py),
+        # а профіль, місток і реєстр nodriver треба прибрати однаково
+        try:
+            if browser is not None:
                 await asyncio.wait_for(_on_browser_loop(_stop_browser(browser)), 30)
-            except Exception as e:  # pragma: no cover
-                log.warning("ДТЕК: браузер не закрився чисто: %r", e)
-            _forget_browser(nodriver(), browser)
-        if lproxy is not None:
+        except Exception as e:  # pragma: no cover
+            log.warning("ДТЕК: браузер не закрився чисто: %r", e)
+        finally:
+            if browser is not None:
+                _forget_browser(nodriver(), browser)
             try:
-                lproxy._server.close()
-            except Exception:
-                pass
-        shutil.rmtree(profile, ignore_errors=True)
+                if lproxy is not None:
+                    await lproxy.close()
+            finally:
+                shutil.rmtree(profile, ignore_errors=True)
 
 
 def nodriver():
@@ -472,8 +493,7 @@ async def refresh_browser_session(force: bool = False) -> BrowserSession | None:
         _browser_last_try = time.time()
         started = time.monotonic()
         try:
-            async with asyncio.timeout(DTEK_BROWSER_TIMEOUT_SEC):
-                new = await _launch_browser()
+            new = await _launch_browser()
         except Exception as e:
             log.warning("ДТЕК: браузерна сесія не вдалась: %r", e)
             return None

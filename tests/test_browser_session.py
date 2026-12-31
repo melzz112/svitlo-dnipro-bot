@@ -34,6 +34,7 @@ class FakeNodriver(types.ModuleType):
         self.registry = set()  # як nodriver.util.__registered__instances__
         self.util = types.SimpleNamespace(get_registered_instances=lambda: self.registry)
         self.fail_get = fail_get
+        self.close_sec = 0.05  # справжній aclose() ще закриває вебсокет — це не миттєво
         self.starts = self.active = self.max_active = self.stops = 0
         self.profiles: list[str] = []
         self.kwargs: list[dict] = []
@@ -110,6 +111,7 @@ class _Browser:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._listener_task
             self._listener_task = None
+        await asyncio.sleep(self.nd.close_sec)
 
     async def get(self, url):
         self.nd.seen("get")
@@ -180,6 +182,22 @@ class ProxyBrowserTests(BrowserCase):
             self.assertRegex(nd.kwargs[0]["browser_args"][-1], r"--proxy-server=http://127\.0\.0\.1:\d+$")
             self.assertEqual(dtek_http.proxy_url(), expected)  # і curl-сесія виходить з того самого IP
 
+    async def test_proxy_connections_end_with_the_browser(self):
+        """З'єднання, яке лишилось після браузера, місток закриває сам, а не лишає висіти до кінця процесу."""
+        class Nodriver(FakeNodriver):
+            async def start(self, **kw):
+                port = int(kw["browser_args"][-1].rsplit(":", 1)[1])
+                self.reader, self.writer = await asyncio.open_connection("127.0.0.1", port)
+                return await super().start(**kw)
+
+        nd = self.use(Nodriver())
+        with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
+            self.assertIsNotNone(await dtek_http.refresh_browser_session())
+        try:
+            self.assertEqual(await dtek_http._on_browser_loop(asyncio.wait_for(nd.reader.read(1), 2)), b"")
+        finally:
+            dtek_http._loop().call_soon_threadsafe(nd.writer.close)
+
     async def test_cached_cookies_of_other_proxy_session_are_dropped(self):
         nd = self.use(FakeNodriver())
         with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
@@ -207,7 +225,7 @@ class CleanupTests(BrowserCase):
 
     async def test_browser_stopped_on_timeout(self):
         nd = self.use(FakeNodriver())
-        with patch.object(dtek_http, "WAIT_SEC", (5.0, 5.0)), patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 0.2), \
+        with patch.object(dtek_http, "WAIT_SEC", (5.0, 5.0)), patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 1), \
                 self.assertLogs("dtek_http", "WARNING"):
             self.assertIsNone(await dtek_http.refresh_browser_session())
         self.assertEqual((nd.stops, nd.active), (1, 0))
@@ -234,11 +252,42 @@ class LoopTests(BrowserCase):
 
     async def test_closed_on_its_own_loop_after_timeout(self):
         nd = self.use(FakeNodriver())
-        with patch.object(dtek_http, "WAIT_SEC", (5.0, 5.0)), patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 0.2), \
+        with patch.object(dtek_http, "WAIT_SEC", (5.0, 5.0)), patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 1), \
                 self.assertLogs("dtek_http", "WARNING"):
             self.assertIsNone(await dtek_http.refresh_browser_session())
         self.assert_closed_cleanly(nd)
         self.assertNotIn("content", {what for what, _ in nd.loops})  # збір зі сторінки скасовано, а не покинуто
+
+
+class CleanupInterruptedTests(BrowserCase):
+    """Скасування посеред закриття браузера не сміє лишати профіль, місток до проксі й браузер у реєстрі."""
+
+    def assert_nothing_left(self, nd):
+        self.assertFalse(os.path.exists(nd.profiles[0]))
+        self.assertEqual(nd.registry, set())
+
+    async def test_slow_close_does_not_eat_the_session(self):
+        nd = self.use(FakeNodriver())
+        nd.close_sec = 1.5
+        with patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 1):  # ліміт — на запуск і збір, не на закриття
+            self.assertIsNotNone(await dtek_http.refresh_browser_session())
+        self.assert_nothing_left(nd)
+
+    async def test_cancelled_by_caller_while_closing(self):
+        nd = self.use(FakeNodriver())
+        nd.close_sec = 1
+        with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
+            task = asyncio.create_task(dtek_http.refresh_browser_session())
+            async with asyncio.timeout(5):
+                while not nd.stops:
+                    await asyncio.sleep(0.01)
+            task.cancel()  # так робить asyncio.timeout у providers.py
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assert_nothing_left(nd)
+        port = int(nd.kwargs[0]["browser_args"][-1].rsplit(":", 1)[1])
+        with self.assertRaises(OSError):
+            await asyncio.open_connection("127.0.0.1", port)
 
 
 class CurlTests(BrowserCase):

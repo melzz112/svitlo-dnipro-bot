@@ -1,6 +1,9 @@
 """DTEK_PROXY: сайт ДТЕК через «липучий» проксі; без браузера — старі кукі не паряться, після блоку — свіжий csrf."""
+import asyncio
 import base64
+import gc
 import json
+import socket
 import time
 import unittest
 from unittest.mock import patch
@@ -46,8 +49,6 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
     async def test_local_proxy_adds_basic_auth_to_connect(self):
         """Chromium не вміє логін:пароль у URL проксі: локальний місток слухає 127.0.0.1 і сам
         додає Proxy-Authorization у CONNECT до DataImpulse."""
-        import asyncio
-
         async def fake_upstream(reader, writer):
             line = await reader.readuntil(b"\r\n")
             self.assertTrue(line.startswith(b"CONNECT example.com:443"))
@@ -74,6 +75,68 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(resp.startswith(b"HTTP/1.1 200"))
         cw.close()
         up.close()
+
+    async def _abandoned_connect(self, answer: bytes):
+        """Chromium відкрив CONNECT і сам закрив з'єднання, поки DataImpulse ще тримає свій бік."""
+        got_connect, gone = asyncio.Event(), asyncio.Event()
+
+        async def silent_upstream(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(answer)
+            got_connect.set()
+            while await reader.read(100):
+                pass
+            await gone.wait()  # свій бік не закриваємо: місток має піти сам
+            writer.close()
+
+        self.addCleanup(gone.set)
+        up = await asyncio.start_server(silent_upstream, "127.0.0.1", 0)
+        self.addCleanup(up.close)
+        p = dtek_http._LocalProxy(f"http://u:p@127.0.0.1:{up.sockets[0].getsockname()[1]}")
+        port = int((await p.start()).rsplit(":", 1)[1])
+        _, cw = await asyncio.open_connection("127.0.0.1", port)
+        cw.write(b"CONNECT example.com:443 HTTP/1.1\r\n\r\n")
+        await asyncio.wait_for(got_connect.wait(), 5)
+        await asyncio.sleep(0.05)  # місток дочитує відповідь і стає на очікування
+        cw.transport.abort()
+        await asyncio.sleep(0.05)
+        return p
+
+    async def test_abandoned_connection_task_is_not_garbage_collected(self):
+        """asyncio тримає задачу обробника лише поки з'єднання живе; далі посилання має бути в містка, інакше
+        GC знищує її посеред очікування: «Task was destroyed but it is pending!»."""
+        for answer in (b"", b"HTTP/1.1 200 OK\r\n\r\n"):  # ще чекає на відповідь CONNECT / уже тунель
+            with self.subTest(answer=answer):
+                errors = []
+                asyncio.get_running_loop().set_exception_handler(lambda loop, ctx: errors.append(ctx["message"]))
+                p = await self._abandoned_connect(answer)
+                gc.collect()
+                self.assertEqual(errors, [])
+                await p.close()
+
+    async def test_close_leaves_no_tasks(self):
+        """Посилання самі по собі збирали б задачі й з'єднання з DataImpulse з кожним запуском браузера."""
+        for answer in (b"", b"HTTP/1.1 200 OK\r\n\r\n"):
+            with self.subTest(answer=answer):
+                p = await self._abandoned_connect(answer)
+                await p.close()
+                names = [t.get_coro().__qualname__ for t in asyncio.all_tasks()]
+                self.assertEqual([n for n in names if n in ("_LocalProxy._client", "_pipe")], [])
+
+    async def test_connection_accepted_just_before_close(self):
+        """З'єднання прийняте, але його задача ще не почалась, коли викликають close(): теж не лишається."""
+        for steps in range(10):
+            with self.subTest(steps=steps):
+                p = dtek_http._LocalProxy("http://u:p@127.0.0.1:9")
+                port = int((await p.start()).rsplit(":", 1)[1])
+                sock = socket.create_connection(("127.0.0.1", port))  # повз петлю: прийме її наступний крок
+                self.addCleanup(sock.close)
+                for _ in range(steps):
+                    await asyncio.sleep(0)
+                await p.close()
+                await asyncio.sleep(0.05)
+                names = [t.get_coro().__qualname__ for t in asyncio.all_tasks()]
+                self.assertNotIn("_LocalProxy._client", names)
 
     async def test_cookies_of_blocked_ip_are_not_reused(self):
         with open(dtek_http.DTEK_COOKIE_CACHE, "w", encoding="utf-8") as f:
