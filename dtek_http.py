@@ -1,7 +1,7 @@
 """Запити до сайту ДТЕК (сторінка «Відключення» і «Перевірити адресу»).
 
 Клієнт — curl_cffi.requests.AsyncSession(impersonate="chrome"): відбиток TLS/HTTP2 справжнього Chrome, тож
-Incapsula не відрізняє бота від браузера за «рукостисканням». Напряму, без проксі. Одна сесія на процес: кукі (Incapsula, csrf)
+Incapsula не відрізняє бота від браузера за «рукостисканням». Напряму або через DTEK_PROXY. Одна сесія на процес: кукі (Incapsula, csrf)
 живуть між запитами, заголовки — як у браузера, AJAX-запити — з X-Requested-With / Origin / Referer.
 
 Бережний режим (сервер): будь-яка помилка чи антибот -> пауза DTEK_BACKOFF_SEC (30 хв), за цей час жоден
@@ -15,6 +15,9 @@ headless Chromium (nodriver), відкриває сторінку відключ
 не частіше раза на DTEK_BROWSER_COOLDOWN_SEC. Кукі живуть DTEK_COOKIE_TTL_SEC, кеш — у файлі DTEK_COOKIE_CACHE.
 Оновлення: перед запитом, якщо кукі протухли; і коли AJAX/сторінка повернули заглушку замість даних —
 кукі позначаються протухлими, браузер оновлює їх, запит повторюється один раз.
+
+Проксі (DTEK_PROXY) — коли IP сервера заблоковано: сторінка віддається без JS-перевірки, тож браузер не запускаємо
+і його кукі (з IP сервера) не беремо. Заглушка — нова сесія, свіжий csrf зі сторінки і один повтор.
 """
 import asyncio
 import inspect
@@ -32,7 +35,7 @@ from curl_cffi import CurlError
 from curl_cffi.requests import AsyncSession
 
 from config import (CHROME_EXECUTABLE_PATH, DTEK_BACKOFF_SEC, DTEK_BROWSER_COOLDOWN_SEC, DTEK_BROWSER_SESSION_ENABLED,
-                    DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC)
+                    DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC, DTEK_PROXY)
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +89,8 @@ class Response:
 
 def new_session() -> AsyncSession:
     """Окрема функція — щоб тести підставляли фейкову сесію."""
-    return AsyncSession(impersonate=IMPERSONATE, headers=dict(HEADERS), timeout=TIMEOUT)
+    kw = {"proxy": DTEK_PROXY} if DTEK_PROXY else {}
+    return AsyncSession(impersonate=IMPERSONATE, headers=dict(HEADERS), timeout=TIMEOUT, **kw)
 
 
 _session = None
@@ -104,7 +108,7 @@ def session():
 
 # ---------- браузерна сесія (nodriver): кукі Incapsula і User-Agent ----------
 
-BROWSER_ENABLED = DTEK_BROWSER_SESSION_ENABLED
+BROWSER_ENABLED = DTEK_BROWSER_SESSION_ENABLED and not DTEK_PROXY
 BROWSER_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--lang=uk-UA",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio"]
 WAIT_SEC = (5.0, 8.0)  # скільки чекати фонову JS-ініціалізацію сторінки
@@ -137,6 +141,8 @@ def _lock() -> asyncio.Lock:
 
 
 def browser_session() -> BrowserSession | None:
+    if DTEK_PROXY:  # кукі браузера видані на IP сервера
+        return None
     _load_cache()
     return _browser
 
@@ -389,10 +395,11 @@ async def request(method: str, url: str, *, data=None, headers=None, tries: int 
             continue
         if status in (403, 429) or is_antibot(text):
             await reset()
-            if _retry and await _refresh_after_block():
+            if _retry and await _refresh_after_block(url):
                 bs = browser_session()
-                if headers and "X-CSRF-Token" in headers and bs and bs.csrf:  # csrf прив'язаний до кукі сесії
-                    headers = {**headers, "X-CSRF-Token": bs.csrf}
+                token = current_csrf(bs and bs.csrf)
+                if headers and "X-CSRF-Token" in headers and token:  # csrf прив'язаний до кукі сесії
+                    headers = {**headers, "X-CSRF-Token": token}
                 return await request(method, url, data=data, headers=headers, tries=tries,
                                      use_backoff=use_backoff, _retry=False)
             fail(Blocked(f"антибот / HTTP {status}"))
@@ -410,12 +417,27 @@ def _with_ua(headers: dict | None) -> dict | None:
     return {**(headers or {}), "User-Agent": bs.user_agent}
 
 
-async def _refresh_after_block() -> bool:
-    """Замість даних прийшла заглушка: кукі протухли -> браузер (не частіше раза на 5 хв)."""
+async def _refresh_after_block(url: str = AJAX_URL) -> bool:
+    """Замість даних прийшла заглушка: кукі протухли -> браузер (не частіше раза на 5 хв).
+    З проксі — свіжий csrf зі сторінки в новій сесії (саму сторінку просто повторюємо)."""
+    if DTEK_PROXY:
+        return url == PAGE_URL or await _renew_csrf()
     if not BROWSER_ENABLED:
         return False
     mark_browser_stale()
     return await refresh_browser_session() is not None
+
+
+async def _renew_csrf() -> bool:
+    try:
+        r = await request("GET", PAGE_URL, use_backoff=False, _retry=False)
+    except DtekError as e:
+        log.warning("ДТЕК: сторінка для нового csrf: %r", e)
+        return False
+    token = _csrf(r.text)
+    if token:
+        remember_page(token)
+    return bool(token)
 
 
 async def page() -> Response:
