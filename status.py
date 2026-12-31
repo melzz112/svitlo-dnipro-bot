@@ -31,7 +31,11 @@ def _until_dt(until: str, ts: int) -> datetime | None:
         return None
     base = datetime.fromtimestamp(ts, TZ)
     h, mi = int(m.group(1)), int(m.group(2))
-    day = base.replace(day=int(m.group(3)), month=int(m.group(4))) if m.group(3) else base
+    day = base
+    if m.group(3):  # року в тексті немає: на стику років «01.01» 31 грудня — вже наступний рік, «31.12» 1 січня — минулий
+        month = int(m.group(4))
+        year = base.year + (month < base.month - 6) - (month > base.month + 6)
+        day = base.replace(year=year, month=month, day=int(m.group(3)))
     dt = day.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=h, minutes=mi)
     if not m.group(3) and dt < base:  # «до 02:00» уночі — це вже наступна доба
         dt += timedelta(days=1)

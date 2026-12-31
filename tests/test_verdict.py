@@ -6,6 +6,7 @@
 import tempfile
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -222,6 +223,24 @@ class SensorsVerdictTests(VerdictCase):
         await self.sensors(0, 2)
         text = await self.verdict([])
         self.assertNotIn("Світла немає", text)
+
+
+class UntilYearTests(unittest.TestCase):
+    """У тексті «до 17:16 01.01» року немає: на стику років дата не має зсуватись на рік."""
+
+    def test_new_year(self):
+        def at(*a):
+            return datetime(*a, tzinfo=status.TZ)
+
+        for now, until, want in (
+            (at(2026, 12, 31, 15), "17:16 01.01", at(2027, 1, 1, 17, 16)),
+            (at(2027, 1, 1, 1), "23:50 31.12", at(2026, 12, 31, 23, 50)),
+            (at(2026, 12, 31, 15), "22:00 31.12", at(2026, 12, 31, 22)),
+            (at(2026, 12, 31, 23), "02:00", at(2027, 1, 1, 2)),
+            (at(2026, 7, 1, 12), "10:00 02.07", at(2026, 7, 2, 10)),
+        ):
+            with self.subTest(now=now, until=until):
+                self.assertEqual(status._until_dt(until, int(now.timestamp())), want)
 
 
 if __name__ == "__main__":
