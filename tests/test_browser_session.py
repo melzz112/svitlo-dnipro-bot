@@ -137,6 +137,30 @@ class LockTests(BrowserCase):
         self.assertEqual(nd.starts, 2)
 
 
+class ProxyBrowserTests(BrowserCase):
+    async def test_browser_and_curl_share_one_sticky_ip(self):
+        """Браузер іде через проксі з новим sessid; кукі запам'ятовують цей sessid, а curl-сесія
+        перестворюється з тим самим sessid — інакше Incapsula побачить кукі одного IP і запит з іншого."""
+        nd = self.use(FakeNodriver())
+        with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
+            before = dtek_http._proxy_session
+            bs = await dtek_http.refresh_browser_session()
+            self.assertIsNotNone(bs)
+            self.assertNotEqual(dtek_http._proxy_session, before)  # кожен запуск браузера — свіжий «липучий» IP
+            self.assertEqual(bs.sess, dtek_http._proxy_session)
+            expected = "http://u__cr.ua;sessid." + dtek_http._proxy_session + ";sessttl.30:p@gw.dataimpulse.com:823"
+            self.assertIn("--proxy-server=" + expected, nd.kwargs[0]["browser_args"])
+            self.assertEqual(dtek_http.proxy_url(), expected)  # і curl-сесія виходить з того самого IP
+
+    async def test_cached_cookies_of_other_proxy_session_are_dropped(self):
+        nd = self.use(FakeNodriver())
+        with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
+            await dtek_http.refresh_browser_session()
+            dtek_http.rotate_proxy_session()  # restart/process: сесія проксі вже минуща
+            dtek_http._browser_loaded = False
+            self.assertIsNone(dtek_http.browser_session())
+
+
 class CleanupTests(BrowserCase):
     async def test_browser_stopped_when_page_fails(self):
         nd = self.use(FakeNodriver(fail_get=RuntimeError("net::ERR_CONNECTION_RESET")))

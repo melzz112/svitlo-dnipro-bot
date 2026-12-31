@@ -54,8 +54,10 @@ DTEK_POLL_PAUSE_MIN = float(os.getenv("DTEK_POLL_PAUSE_MIN") or 3)
 DTEK_POLL_PAUSE_MAX = float(os.getenv("DTEK_POLL_PAUSE_MAX") or 5)
 DTEK_BACKOFF_SEC = int(os.getenv("DTEK_BACKOFF_SEC") or 1800)
 # HTTP / SOCKS5-проксі для сайту ДТЕК (http://user:pass@host:port), якщо IP сервера заблоковано. Порожньо — напряму.
-# З проксі браузерна сесія не потрібна й не запускається, а обхід міста типово вимкнений (платний трафік).
+# «Липучість» (той самий IP ~30 хв) додається в юзернейм автоматично (sessid у DataImpulse); браузер запускається
+# через той самий проксі, щоб кукі Incapsula парилися з вихідним IP. Обхід міста типово вимкнений (платний трафік).
 DTEK_PROXY = os.getenv("DTEK_PROXY", "").strip()
+DTEK_PROXY_SESS_TTL_MIN = int(os.getenv("DTEK_PROXY_SESS_TTL_MIN") or 30)  # DataImpulse: sessttl 1–120 хв
 # Обхід усіх вулиць міста (sweep.py): «Зараз» бачить усі адреси групи, а не лише вулиці підписників.
 # Одна вулиця раз на DTEK_SWEEP_PAUSE_SEC (≈2450 вулиць -> ~9 год на коло; частіше не треба — сайт закривається
 # антиботом); вулиці, де зараз немає світла, — повторно раз на DTEK_SWEEP_HOT_SEC (вони теж займають кроки обходу).

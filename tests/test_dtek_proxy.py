@@ -1,4 +1,4 @@
-"""DTEK_PROXY: сайт ДТЕК через проксі — без браузера і старих кукі; після блоку — нова сесія і новий csrf."""
+"""DTEK_PROXY: сайт ДТЕК через «липучий» проксі; без браузера — старі кукі не паряться, після блоку — свіжий csrf."""
 import json
 import time
 import unittest
@@ -21,13 +21,26 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_session_gets_proxy(self):
+    def test_session_gets_sticky_proxy(self):
         with patch.object(dtek_http, "AsyncSession") as s:
             dtek_http.new_session()
-            self.assertEqual(s.call_args.kwargs["proxy"], PROXY)
+            proxy = s.call_args.kwargs["proxy"]
+            self.assertIn("sessid.", proxy)  # той самий вихідний IP дотримується сесію — інакше кукі Incapsula не паряться
+            self.assertTrue(proxy.startswith(f"http://user__sessid.{dtek_http._proxy_session}"))
             with patch.object(dtek_http, "DTEK_PROXY", ""):
                 dtek_http.new_session()
             self.assertNotIn("proxy", s.call_args.kwargs)
+
+    def test_sticky_login_keeps_country_and_params(self):
+        u = dtek_http._sticky_login("http://u__cr.ua:p@gw.dataimpulse.com:823", "abc123")
+        self.assertEqual(u, "http://u__cr.ua;sessid.abc123;sessttl.30:p@gw.dataimpulse.com:823")
+        u = dtek_http._sticky_login("http://u__cr.ua;sessid.keep:p@gw.dataimpulse.com:823", "abc123")
+        self.assertEqual(u, "http://u__cr.ua;sessid.keep:p@gw.dataimpulse.com:823")  # свій sessid — не чіпаємо
+
+    def test_rotate_proxy_session_changes_ip(self):
+        before = dtek_http.proxy_url()
+        dtek_http.rotate_proxy_session()
+        self.assertNotEqual(dtek_http.proxy_url(), before)
 
     async def test_cookies_of_blocked_ip_are_not_reused(self):
         with open(dtek_http.DTEK_COOKIE_CACHE, "w", encoding="utf-8") as f:

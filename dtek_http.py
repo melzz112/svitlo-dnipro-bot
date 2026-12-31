@@ -16,8 +16,17 @@ headless Chromium (nodriver), відкриває сторінку відключ
 Оновлення: перед запитом, якщо кукі протухли; і коли AJAX/сторінка повернули заглушку замість даних —
 кукі позначаються протухлими, браузер оновлює їх, запит повторюється один раз.
 
-Проксі (DTEK_PROXY) — коли IP сервера заблоковано: сторінка віддається без JS-перевірки, тож браузер не запускаємо
-і його кукі (з IP сервера) не беремо. Заглушка — нова сесія, свіжий csrf зі сторінки і один повтор.
+Проксі (DTEK_PROXY) — коли IP сервера заблоковано. Сам по собі проксі антибот не рятує: ротаційний IP змінюється
+щоразу, і кукі Incapsula (видані для одного IP) не працюють. Тому:
+
+- проксі тримаємо «липучим» — у юзернейм DataImpulse додається `sessid`, тож browser і curl виходять з одного й
+  того самого IP ~30 хв (DTEK_PROXY_STICKY_SEC);
+- браузер запускаємо й через цей самий проксі (`--proxy-server=...`): саме він доходить до JS-перевірки Incapsula
+  і збирає кукі (visid_incap_*, incap_ses_*, reese84) для цього IP;
+- кожен новий запуск браузера = новий sessid, тож кукі й IP завжди з однієї пари; curl-сесія після цього
+  перестворюється з тими самими куками й тим самим sessid.
+
+Заглушка — нова сесія (нові кукі з браузера), свіжий csrf і один повтор.
 """
 import asyncio
 import inspect
@@ -29,13 +38,15 @@ import re
 import shutil
 import tempfile
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 
 from curl_cffi import CurlError
 from curl_cffi.requests import AsyncSession
 
 from config import (CHROME_EXECUTABLE_PATH, DTEK_BACKOFF_SEC, DTEK_BROWSER_COOLDOWN_SEC, DTEK_BROWSER_SESSION_ENABLED,
-                    DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC, DTEK_PROXY)
+                    DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC, DTEK_PROXY,
+                    DTEK_PROXY_SESS_TTL_MIN)
 
 log = logging.getLogger(__name__)
 
@@ -88,10 +99,41 @@ class Response:
             raise ValueError(f"ДТЕК: не JSON ({self.text[:60]!r})") from e
 
 
+_proxy_session = uuid.uuid4().hex[:12]  # «липучий» ID проксі: змінюється разом з кукі браузера
+
+
 def new_session() -> AsyncSession:
     """Окрема функція — щоб тести підставляли фейкову сесію."""
-    kw = {"proxy": DTEK_PROXY} if DTEK_PROXY else {}
+    kw = {"proxy": proxy_url()} if proxy_url() else {}
     return AsyncSession(impersonate=IMPERSONATE, headers=dict(HEADERS), timeout=TIMEOUT, **kw)
+
+
+def _sticky_login(proxy: str, sess: str) -> str:
+    """user__cr.ua -> user__cr.ua;sessid.X;sessttl.N (DataImpulse: той самий IP N хв, типово 30).
+    Без «__» — user__sessid.X."""
+    scheme, _, rest = proxy.partition("://")
+    creds, at, host = rest.rpartition("@")
+    if not at or ":" not in creds:
+        return proxy  # без логіна/пароля — лишаємо як є
+    user, _, password = creds.partition(":")
+    head, sep, params = user.partition("__")
+    tail = f";sessttl.{DTEK_PROXY_SESS_TTL_MIN}" if DTEK_PROXY_SESS_TTL_MIN > 0 else ""
+    if "sessid." not in user:
+        user = f"{head}{sep or '__'}{params + ';' if sep else ''}sessid.{sess}{tail}"
+    return f"{scheme}://{user}:{password}@{host}"
+
+
+def proxy_url() -> str:
+    """Адреса проксі для поточної сесії: той самий вихідний IP і в браузера, і в curl (інакше кукі не паряться)."""
+    if not DTEK_PROXY:
+        return ""
+    return _sticky_login(DTEK_PROXY, _proxy_session)
+
+
+def rotate_proxy_session():
+    """Новий «липучий» IP: викликаємо разом з новими кукі, щоб браузер і curl виходили з однієї пари."""
+    global _proxy_session
+    _proxy_session = uuid.uuid4().hex[:12]
 
 
 _session = None
@@ -109,7 +151,7 @@ def session():
 
 # ---------- браузерна сесія (nodriver): кукі Incapsula і User-Agent ----------
 
-BROWSER_ENABLED = DTEK_BROWSER_SESSION_ENABLED and not DTEK_PROXY
+BROWSER_ENABLED = DTEK_BROWSER_SESSION_ENABLED  # і з проксі теж: браузер іде тим самим «липучим» IP, тож кукі паряться
 BROWSER_ARGS = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--lang=uk-UA",
                 "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio"]
 WAIT_SEC = (5.0, 8.0)  # скільки чекати фонову JS-ініціалізацію сторінки
@@ -124,6 +166,7 @@ class BrowserSession:
     domains: dict[str, str] = field(default_factory=dict)  # кука -> домен (для curl)
     update: str | None = None  # DisconSchedule.fact.update зі сторінки (поле updateFact у запитах)
     stale: bool = False
+    sess: str = ""  # «липучий» sessid проксі, для якого видані кукі (без проксі — порожньо)
 
     def fresh(self) -> bool:
         return not self.stale and time.time() - self.ts < DTEK_COOKIE_TTL_SEC
@@ -142,8 +185,6 @@ def _lock() -> asyncio.Lock:
 
 
 def browser_session() -> BrowserSession | None:
-    if DTEK_PROXY:  # кукі браузера видані на IP сервера
-        return None
     _load_cache()
     return _browser
 
@@ -156,7 +197,9 @@ def _load_cache():
     try:
         with open(DTEK_COOKIE_CACHE, encoding="utf-8") as f:
             data = _json.load(f)
-        _browser = BrowserSession(**{k: data[k] for k in ("cookies", "user_agent", "ts", "csrf", "domains", "update") if k in data})
+        _browser = BrowserSession(**{k: data[k] for k in ("cookies", "user_agent", "ts", "csrf", "domains", "update", "sess") if k in data})
+        if _browser and DTEK_PROXY and _browser.sess != _proxy_session:
+            _browser = None  # кукі з кешу видані для минучого sessid (іншого IP) — браузер збере нові
     except (OSError, ValueError, TypeError, KeyError):
         _browser = None
 
@@ -203,11 +246,17 @@ async def _launch_browser() -> BrowserSession:
 
     if not CHROME_EXECUTABLE_PATH:
         raise DtekError("браузер не знайдено (CHROME_EXECUTABLE_PATH)")
+    # З проксі: новий sessid перед кожним запуском — кукі, які збере браузер, будуть для цього ж вихідного IP,
+    # а reset() нижче перестворить curl-сесію з уже новим proxy_url() і тими самими кукі.
+    if DTEK_PROXY:
+        rotate_proxy_session()
+    proxy = proxy_url()
+    args = list(BROWSER_ARGS) + ([f"--proxy-server={proxy}"] if proxy else [])
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
     browser = None
     try:
         browser = await uc.start(headless=True, browser_executable_path=CHROME_EXECUTABLE_PATH,
-                                 browser_args=list(BROWSER_ARGS), user_data_dir=profile, sandbox=False, lang="uk-UA")
+                                 browser_args=args, user_data_dir=profile, sandbox=False, lang="uk-UA")
         tab = await browser.get("about:blank")
         await _plain_user_agent(tab)
         tab = await tab.get(PAGE_URL)
@@ -222,7 +271,8 @@ async def _launch_browser() -> BrowserSession:
         if not cookies:
             raise DtekError("браузер не отримав кукі сайту ДТЕК")
         upd = re.search(r'DisconSchedule\.fact\s*=\s*\{.*?"update"\s*:\s*"([^"]+)"', html or "", re.S)
-        return BrowserSession(cookies, str(user_agent or ""), time.time(), _csrf(html), domains, upd and upd.group(1))
+        return BrowserSession(cookies, str(user_agent or ""), time.time(), _csrf(html), domains, upd and upd.group(1),
+                              sess=(_proxy_session if DTEK_PROXY else ""))
     finally:
         if browser is not None:
             try:
@@ -420,14 +470,14 @@ def _with_ua(headers: dict | None) -> dict | None:
 
 
 async def _refresh_after_block(url: str = AJAX_URL) -> bool:
-    """Замість даних прийшла заглушка: кукі протухли -> браузер (не частіше раза на 5 хв).
-    З проксі — свіжий csrf зі сторінки в новій сесії (саму сторінку просто повторюємо)."""
+    """Замість даних прийшла заглушка: кукі протухли -> браузер (не частіше раза на 5 хв),
+    він і через проксі йде — нові кукі одразу з новим «липучим» IP. Без браузера — свіжий csrf простою сторінкою."""
+    if BROWSER_ENABLED:
+        mark_browser_stale()
+        return await refresh_browser_session() is not None
     if DTEK_PROXY:
         return url == PAGE_URL or await _renew_csrf()
-    if not BROWSER_ENABLED:
-        return False
-    mark_browser_stale()
-    return await refresh_browser_session() is not None
+    return False
 
 
 async def _renew_csrf() -> bool:
