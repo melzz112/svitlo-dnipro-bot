@@ -29,6 +29,7 @@ headless Chromium (nodriver), відкриває сторінку відключ
 Заглушка — нова сесія (нові кукі з браузера), свіжий csrf і один повтор.
 """
 import asyncio
+import base64
 import inspect
 import json as _json
 import logging
@@ -36,6 +37,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import tempfile
 import time
 import uuid
@@ -134,6 +136,83 @@ def rotate_proxy_session():
     """Новий «липучий» IP: викликаємо разом з новими кукі, щоб браузер і curl виходили з однієї пари."""
     global _proxy_session
     _proxy_session = uuid.uuid4().hex[:12]
+
+
+class _LocalProxy:
+    """Місток на 127.0.0.1 для браузера: Chromium не вміє логін:пароль у URL проксі (ERR_NO_SUPPORTED_PROXIES),
+    а DataImpulse без авторизації з'єднання не приймає. Локальний проксі приймає CONNECT від Chromium і
+    додає Proxy-Authorization, коли проксідує його до DataImpulse. curl_cffi йде напряму через DTEK_PROXY."""
+
+    def __init__(self, proxy: str):
+        scheme, _, rest = proxy.partition("://")
+        creds, at, hostport = rest.rpartition("@")
+        self.user, _, self.password = (creds or "").partition(":")
+        self.host, _, self.port = hostport.partition(":")
+        self.port = int(self.port or 823)
+        self._server: asyncio.AbstractServer | None = None
+
+    async def start(self) -> str:
+        """Слухати 127.0.0.1 і повернути адресу для --proxy-server."""
+        if self._server is None:
+            self._server = await asyncio.start_server(self._client, "127.0.0.1", 0)
+        return f"http://127.0.0.1:{self._server.sockets[0].getsockname()[1]}"
+
+    async def _client(self, cr, cw):
+        try:
+            line = await cr.readuntil(b"\r\n")
+            if not line.startswith(b"CONNECT"):
+                cw.write(b"HTTP/1.1 405 Method Not Allowed\r\n\r\n")
+                await cw.drain()
+                return
+            _, target, _ = line.split()
+            while True:
+                h = await cr.readuntil(b"\r\n")
+                if h in (b"\r\n", b"\n"):
+                    break
+            auth = b""
+            if self.user:
+                token = base64.b64encode(f"{self.user}:{self.password}".encode()).decode()
+                auth = b"Proxy-Authorization: Basic " + token.encode() + b"\r\n"
+            ur, uw = await asyncio.open_connection(self.host, self.port)
+            uw.write(b"CONNECT " + target + b" HTTP/1.1\r\nHost: " + self.host.encode() + b":"
+                     + str(self.port).encode() + b"\r\n" + auth + b"\r\n")
+            await uw.drain()
+            resp = await ur.readuntil(b"\r\n\r\n")
+            if not resp.startswith(b"HTTP/1.1 200"):
+                cw.write(resp)
+                await cw.drain()
+                return
+            cw.write(resp)
+            await cw.drain()
+            await asyncio.gather(_pipe(cr, uw), _pipe(cw, ur))
+        except (asyncio.LimitOverrunError, ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            try:
+                cw.close()
+            except Exception:
+                pass
+            try:
+                uw.close()
+            except Exception:
+                pass
+
+
+async def _pipe(src, dst):
+    try:
+        while True:
+            data = await src.read(65536)
+            if not data:
+                break
+            dst.write(data)
+            await dst.drain()
+    except (ConnectionError, asyncio.LimitOverrunError):
+        pass
+    finally:
+        try:
+            dst.write_eof()
+        except Exception:
+            pass
 
 
 _session = None
@@ -239,24 +318,52 @@ def _csrf(html: str) -> str | None:
     return m.group(1) if m else None
 
 
+def _launch_browser_sync(profile: str, proxy_arg: str | None):
+    """Синхронний запуск браузера у власному потоці (nodriver сам ставить asyncio-подію,
+    asyncio.run_coroutine_threadsafe з петлі бота туди не пускати)."""
+    import nodriver as uc
+
+    async def _run():
+        args = list(BROWSER_ARGS)
+        if proxy_arg:
+            args.append(f"--proxy-server={proxy_arg}")
+        return await uc.start(headless=True, browser_executable_path=CHROME_EXECUTABLE_PATH,
+                              browser_args=args, user_data_dir=profile, sandbox=False, lang="uk-UA")
+
+    return asyncio.run_coroutine_threadsafe(_run(), _loop()).result(120)
+
+
+def _loop():
+    """Постійна подія для браузера (у окремому потоці) — щоб nodriver і таймаут не конфліктували."""
+    global _browser_loop
+    if _browser_loop is None or _browser_loop.is_closed():
+        import threading
+        _browser_loop = asyncio.new_event_loop()
+        threading.Thread(target=_browser_loop.run_forever, daemon=True).start()
+    return _browser_loop
+
+
+_browser_loop: asyncio.AbstractEventLoop | None = None
+
+
 async def _launch_browser() -> BrowserSession:
     """Headless Chromium на кілька секунд: сторінка відключень -> кукі домену, User-Agent, csrf.
     Браузер і тимчасовий профіль прибираємо у finally — навіть якщо сторінка не завантажилась."""
-    import nodriver as uc
-
     if not CHROME_EXECUTABLE_PATH:
         raise DtekError("браузер не знайдено (CHROME_EXECUTABLE_PATH)")
     # З проксі: новий sessid перед кожним запуском — кукі, які збере браузер, будуть для цього ж вихідного IP,
     # а reset() нижче перестворить curl-сесію з уже новим proxy_url() і тими самими кукі.
+    proxy_arg = None
     if DTEK_PROXY:
         rotate_proxy_session()
+        # Chromium не вміє логін:пароль у URL проксі — тільки Basic-заголовок. Локальний місток
+        # додає його, коли проксідує CONNECT до DataImpulse; curl_cffi йде напряму через проксі.
+        proxy_arg = await _LocalProxy(DTEK_PROXY).start()
     proxy = proxy_url()
-    args = list(BROWSER_ARGS) + ([f"--proxy-server={proxy}"] if proxy else [])
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
     browser = None
     try:
-        browser = await uc.start(headless=True, browser_executable_path=CHROME_EXECUTABLE_PATH,
-                                 browser_args=args, user_data_dir=profile, sandbox=False, lang="uk-UA")
+        browser = await asyncio.to_thread(_launch_browser_sync, profile, proxy_arg)
         tab = await browser.get("about:blank")
         await _plain_user_agent(tab)
         tab = await tab.get(PAGE_URL)
@@ -281,8 +388,13 @@ async def _launch_browser() -> BrowserSession:
                     await res
             except Exception as e:  # pragma: no cover
                 log.warning("ДТЕК: браузер не закрився чисто: %r", e)
-            _forget_browser(uc, browser)
+            _forget_browser(nodriver(), browser)
         shutil.rmtree(profile, ignore_errors=True)
+
+
+def nodriver():
+    import nodriver as uc
+    return uc
 
 
 def _forget_browser(uc, browser):

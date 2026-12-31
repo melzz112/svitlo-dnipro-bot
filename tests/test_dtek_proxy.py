@@ -1,4 +1,5 @@
 """DTEK_PROXY: сайт ДТЕК через «липучий» проксі; без браузера — старі кукі не паряться, після блоку — свіжий csrf."""
+import base64
 import json
 import time
 import unittest
@@ -41,6 +42,38 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
         before = dtek_http.proxy_url()
         dtek_http.rotate_proxy_session()
         self.assertNotEqual(dtek_http.proxy_url(), before)
+
+    async def test_local_proxy_adds_basic_auth_to_connect(self):
+        """Chromium не вміє логін:пароль у URL проксі: локальний місток слухає 127.0.0.1 і сам
+        додає Proxy-Authorization у CONNECT до DataImpulse."""
+        import asyncio
+
+        async def fake_upstream(reader, writer):
+            line = await reader.readuntil(b"\r\n")
+            self.assertTrue(line.startswith(b"CONNECT example.com:443"))
+            blob = bytearray(line)
+            while True:
+                h = await reader.readuntil(b"\r\n")
+                blob += h
+                if h in (b"\r\n", b"\n"):
+                    break
+            self.assertIn(b"Proxy-Authorization: Basic " + base64.b64encode(b"u:p"), blob)
+            writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+            await writer.drain()
+            writer.close()
+
+        up = await asyncio.start_server(fake_upstream, "127.0.0.1", 0)
+        host, port = up.sockets[0].getsockname()
+        p = dtek_http._LocalProxy(f"http://u:p@{host}:{port}")
+        url = await p.start()
+        self.assertRegex(url, r"^http://127\.0\.0\.1:\d+$")
+        cr, cw = await asyncio.open_connection("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        cw.write(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        await cw.drain()
+        resp = await cr.readuntil(b"\r\n\r\n")
+        self.assertTrue(resp.startswith(b"HTTP/1.1 200"))
+        cw.close()
+        up.close()
 
     async def test_cookies_of_blocked_ip_are_not_reused(self):
         with open(dtek_http.DTEK_COOKIE_CACHE, "w", encoding="utf-8") as f:

@@ -139,8 +139,8 @@ class LockTests(BrowserCase):
 
 class ProxyBrowserTests(BrowserCase):
     async def test_browser_and_curl_share_one_sticky_ip(self):
-        """Браузер іде через проксі з новим sessid; кукі запам'ятовують цей sessid, а curl-сесія
-        перестворюється з тим самим sessid — інакше Incapsula побачить кукі одного IP і запит з іншого."""
+        """Браузер іде через локальний місток (Chromium не вміє creds у URL проксі); curl — напряму через
+        DataImpulse з тим самим sessid: інакше Incapsula побачить кукі одного IP і запит з іншого."""
         nd = self.use(FakeNodriver())
         with patch.object(dtek_http, "DTEK_PROXY", "http://u__cr.ua:p@gw.dataimpulse.com:823"):
             before = dtek_http._proxy_session
@@ -149,7 +149,8 @@ class ProxyBrowserTests(BrowserCase):
             self.assertNotEqual(dtek_http._proxy_session, before)  # кожен запуск браузера — свіжий «липучий» IP
             self.assertEqual(bs.sess, dtek_http._proxy_session)
             expected = "http://u__cr.ua;sessid." + dtek_http._proxy_session + ";sessttl.30:p@gw.dataimpulse.com:823"
-            self.assertIn("--proxy-server=" + expected, nd.kwargs[0]["browser_args"])
+            # браузер бачить лише локальний місток, який додає Proxy-Authorization замість нього
+            self.assertRegex(nd.kwargs[0]["browser_args"][-1], r"--proxy-server=http://127\.0\.0\.1:\d+$")
             self.assertEqual(dtek_http.proxy_url(), expected)  # і curl-сесія виходить з того самого IP
 
     async def test_cached_cookies_of_other_proxy_session_are_dropped(self):
