@@ -61,3 +61,20 @@ class ProxyTests(unittest.IsolatedAsyncioTestCase):
                 await dtek_http.ajax({"method": "getStreets"}, "old")
             self.assertGreater(dtek_http.backoff_left(), 0)
         self.assertLessEqual(len(s.calls), 2)
+
+    async def test_dropped_connections_are_retried(self):
+        """Домашні IP проксі часом рвуть з'єднання: три обриви поспіль — ще не привід мовчати пів години."""
+        answers = [OSError("reset")] * 3 + [(200, page("t"))]
+
+        def respond(*a):
+            r = answers.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return r
+
+        async def no_sleep(_):
+            pass
+
+        with fake_dtek(respond), patch.object(dtek_http.asyncio, "sleep", no_sleep):
+            self.assertEqual((await dtek_http.page()).status_code, 200)
+            self.assertEqual(dtek_http.backoff_left(), 0)

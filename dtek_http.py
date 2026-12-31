@@ -71,6 +71,7 @@ class Backoff(DtekError):
     """Після помилки сайт не смикаємо DTEK_BACKOFF_SEC — запит навіть не надсилали."""
 
 
+PROXY_TRIES = 4  # IP проксі часом рвуть з'єднання; повтор іде новим з'єднанням, зазвичай з іншого IP
 ERRORS = (DtekError, ValueError)  # що ловити навколо запитів до ДТЕК
 
 
@@ -367,12 +368,13 @@ def is_antibot(text: str) -> bool:
     return "_Incapsula_Resource" in t and len(t) < 20_000
 
 
-async def request(method: str, url: str, *, data=None, headers=None, tries: int = 2,
+async def request(method: str, url: str, *, data=None, headers=None, tries: int | None = None,
                   use_backoff: bool = True, _retry: bool = True) -> Response:
     """Запит через спільну сесію. Заглушка антибота — оновлюємо кукі браузером і пробуємо ще раз;
     далі помилка / антибот -> DtekError (і пауза, якщо use_backoff)."""
     if use_backoff and backoff_left():
         raise Backoff(f"пауза ще {int(backoff_left())} с ({_backoff_reason})")
+    tries = tries or (PROXY_TRIES if DTEK_PROXY else 2)
     await ensure_browser_session()
     headers = _with_ua(headers)
 
