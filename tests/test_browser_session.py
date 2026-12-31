@@ -1,5 +1,6 @@
 """Браузерна сесія ДТЕК (nodriver): один браузер за раз, гарантоване закриття, кукі й User-Agent -> curl_cffi."""
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -36,11 +37,17 @@ class FakeNodriver(types.ModuleType):
         self.starts = self.active = self.max_active = self.stops = 0
         self.profiles: list[str] = []
         self.kwargs: list[dict] = []
+        self.loops: list[tuple[str, asyncio.AbstractEventLoop]] = []  # на якій петлі йшла кожна дія з браузером
+        self.browsers: list["_Browser"] = []
         self.cookie_list = cookies if cookies is not None else [
             FakeCookie("visid_incap_123", "v1"), FakeCookie("incap_ses_45_123", "s1"),
             FakeCookie("reese84", "r1"), FakeCookie("XSRF-TOKEN", "x1"), FakeCookie("_ga", "g", ".google.com")]
 
+    def seen(self, what: str):
+        self.loops.append((what, asyncio.get_running_loop()))
+
     async def start(self, **kw):
+        self.seen("start")
         self.starts += 1
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -48,6 +55,7 @@ class FakeNodriver(types.ModuleType):
         self.profiles.append(kw["user_data_dir"])
         await asyncio.sleep(0.05)  # браузер стартує не миттєво — інші виклики встигають прийти
         b = _Browser(self)
+        self.browsers.append(b)
         self.registry.add(b)  # nodriver реєструє кожен браузер і після stop() сам не прибирає
         return b
 
@@ -57,21 +65,25 @@ class _Tab:
         self.nd = nd
 
     async def send(self, cmd):
+        self.nd.seen("send")
         if cmd[0] == "get_version":
             return ("1.3", "HeadlessChrome/131.0.0.0", "rev", self.nd.ua, "js")
         self.nd.ua = cmd[1]["user_agent"]  # Network.setUserAgentOverride
 
     async def get(self, url):
+        self.nd.seen("page")
         assert url == dtek_http.PAGE_URL
         if self.nd.fail_get:
             raise self.nd.fail_get
         return self
 
     async def evaluate(self, expr, return_by_value=False):
+        self.nd.seen("evaluate")
         assert expr == "navigator.userAgent" and return_by_value
         return self.nd.ua
 
     async def get_content(self):
+        self.nd.seen("content")
         return PAGE
 
 
@@ -80,6 +92,7 @@ class _Cookies:
         self.nd = nd
 
     async def get_all(self, requests_cookie_format=False):
+        self.nd.seen("cookies")
         return list(self.nd.cookie_list)
 
 
@@ -87,12 +100,26 @@ class _Browser:
     def __init__(self, nd):
         self.nd = nd
         self.cookies = _Cookies(nd)
+        self._listener_task = self.listener = asyncio.create_task(asyncio.Event().wait())  # Connection.aopen()
+        self.closing: asyncio.Task | None = None
+
+    async def aclose(self):
+        """Як Connection.aclose() у nodriver: чекає слухача, тож мусить іти на петлі, де він створений."""
+        if self._listener_task is not None:
+            self._listener_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._listener_task
+            self._listener_task = None
 
     async def get(self, url):
+        self.nd.seen("get")
         assert url == "about:blank"
         return _Tab(self.nd)
 
     def stop(self):
+        """Як Browser.stop(): синхронна, повертає None, а aclose() лишає задачею на поточній петлі."""
+        self.nd.seen("stop")
+        self.closing = asyncio.get_event_loop().create_task(self.aclose())
         self.nd.stops += 1
         self.nd.active -= 1
 
@@ -185,6 +212,33 @@ class CleanupTests(BrowserCase):
             self.assertIsNone(await dtek_http.refresh_browser_session())
         self.assertEqual((nd.stops, nd.active), (1, 0))
         self.assertFalse(os.path.exists(nd.profiles[0]))
+
+
+class LoopTests(BrowserCase):
+    """Увесь браузер живе на dtek_http._loop(): інакше aclose() чекає слухача з чужої петлі і падає з
+    RuntimeError «attached to a different loop»."""
+
+    def assert_closed_cleanly(self, nd):
+        b = nd.browsers[0]
+        self.assertTrue(b.listener.done())  # слухач добитий ще до повернення з refresh_browser_session()
+        self.assertTrue(b.closing.done())
+        self.assertIsNone(b.closing.exception())
+        self.assertEqual({what for what, loop in nd.loops if loop is not dtek_http._loop()}, set())
+
+    async def test_whole_browser_life_on_its_own_loop(self):
+        nd = self.use(FakeNodriver())
+        self.assertIsNotNone(await dtek_http.refresh_browser_session())
+        self.assertLessEqual({"start", "get", "page", "evaluate", "content", "cookies", "stop"},
+                             {what for what, _ in nd.loops})
+        self.assert_closed_cleanly(nd)
+
+    async def test_closed_on_its_own_loop_after_timeout(self):
+        nd = self.use(FakeNodriver())
+        with patch.object(dtek_http, "WAIT_SEC", (5.0, 5.0)), patch.object(dtek_http, "DTEK_BROWSER_TIMEOUT_SEC", 0.2), \
+                self.assertLogs("dtek_http", "WARNING"):
+            self.assertIsNone(await dtek_http.refresh_browser_session())
+        self.assert_closed_cleanly(nd)
+        self.assertNotIn("content", {what for what, _ in nd.loops})  # збір зі сторінки скасовано, а не покинуто
 
 
 class CurlTests(BrowserCase):

@@ -30,7 +30,6 @@ headless Chromium (nodriver), відкриває сторінку відключ
 """
 import asyncio
 import base64
-import inspect
 import json as _json
 import logging
 import os
@@ -347,6 +346,44 @@ _browser_loop: asyncio.AbstractEventLoop | None = None
 _local_proxies: list[_LocalProxy] = []  # живі містки: тримаємо посилання, щоб GC не закрив сервер завчасно
 
 
+def _on_browser_loop(coro) -> asyncio.Future:
+    """Виконати корутину на петлі браузера й дочекатися її з петлі бота (скасування теж передається)."""
+    return asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, _loop()))
+
+
+async def _harvest(browser) -> BrowserSession:
+    """Сторінка відключень -> кукі домену, User-Agent, csrf. Лише на _loop(): там живе з'єднання браузера."""
+    tab = await browser.get("about:blank")
+    await _plain_user_agent(tab)
+    tab = await tab.get(PAGE_URL)
+    await asyncio.sleep(random.uniform(*WAIT_SEC))  # JS Incapsula ставить reese84 / incap_ses_*
+    user_agent = await tab.evaluate("navigator.userAgent", return_by_value=True)
+    html = await tab.get_content()
+    cookies, domains = {}, {}
+    for c in await browser.cookies.get_all():
+        if "dtek" in (c.domain or ""):
+            cookies[c.name] = c.value
+            domains[c.name] = c.domain
+    if not cookies:
+        raise DtekError("браузер не отримав кукі сайту ДТЕК")
+    upd = re.search(r'DisconSchedule\.fact\s*=\s*\{.*?"update"\s*:\s*"([^"]+)"', html or "", re.S)
+    return BrowserSession(cookies, str(user_agent or ""), time.time(), _csrf(html), domains, upd and upd.group(1),
+                          sess=(_proxy_session if DTEK_PROXY else ""))
+
+
+async def _stop_browser(browser):
+    """Закрити браузер. Лише на _loop(): stop() синхронна і лишає aclose() задачею на поточній петлі, а та чекає
+    слухача з'єднання, створеного на _loop(), — з петлі бота це «attached to a different loop»."""
+    before = asyncio.all_tasks()
+    browser.stop()
+    closing = asyncio.all_tasks() - before  # aclose(): добиває слухача і закриває сокет
+    if closing:
+        done, _ = await asyncio.wait(closing, timeout=10)
+        for t in done:
+            if not t.cancelled() and t.exception():
+                log.warning("ДТЕК: з'єднання з браузером не закрилось чисто: %r", t.exception())
+
+
 async def _launch_browser() -> BrowserSession:
     """Headless Chromium на кілька секунд: сторінка відключень -> кукі домену, User-Agent, csrf.
     Браузер і тимчасовий профіль прибираємо у finally — навіть якщо сторінка не завантажилась."""
@@ -363,34 +400,15 @@ async def _launch_browser() -> BrowserSession:
         lproxy = _LocalProxy(DTEK_PROXY)
         _local_proxies.append(lproxy)  # тримати посилання: інакше GC закриває сервер із незавершеними задачами
         proxy_arg = await lproxy.start()
-    proxy = proxy_url()
     profile = tempfile.mkdtemp(prefix="dtek-chrome-")
     browser = None
     try:
         browser = await asyncio.to_thread(_launch_browser_sync, profile, proxy_arg)
-        tab = await browser.get("about:blank")
-        await _plain_user_agent(tab)
-        tab = await tab.get(PAGE_URL)
-        await asyncio.sleep(random.uniform(*WAIT_SEC))  # JS Incapsula ставить reese84 / incap_ses_*
-        user_agent = await tab.evaluate("navigator.userAgent", return_by_value=True)
-        html = await tab.get_content()
-        cookies, domains = {}, {}
-        for c in await browser.cookies.get_all():
-            if "dtek" in (c.domain or ""):
-                cookies[c.name] = c.value
-                domains[c.name] = c.domain
-        if not cookies:
-            raise DtekError("браузер не отримав кукі сайту ДТЕК")
-        upd = re.search(r'DisconSchedule\.fact\s*=\s*\{.*?"update"\s*:\s*"([^"]+)"', html or "", re.S)
-        return BrowserSession(cookies, str(user_agent or ""), time.time(), _csrf(html), domains, upd and upd.group(1),
-                              sess=(_proxy_session if DTEK_PROXY else ""))
+        return await _on_browser_loop(_harvest(browser))
     finally:
         if browser is not None:
             try:
-                res = browser.stop()
-                if inspect.isawaitable(res):
-                    # stop() корoutine браузера — виконуємо на тій самій події, де він жив (_loop)
-                    await asyncio.wait_for(asyncio.run_coroutine_threadsafe(res, _loop()), 30)
+                await asyncio.wait_for(_on_browser_loop(_stop_browser(browser)), 30)
             except Exception as e:  # pragma: no cover
                 log.warning("ДТЕК: браузер не закрився чисто: %r", e)
             _forget_browser(nodriver(), browser)
