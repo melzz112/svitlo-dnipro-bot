@@ -276,7 +276,7 @@ class GentlePollTests(DbCase):
             notifier._site_next = 0.0
             await notifier.site_check(bot)
             self.assertEqual(len(s.calls), 1)  # 403 на сторінці — і все
-            self.assertGreater(dtek_http.backoff_left(), 1700)
+            self.assertAlmostEqual(dtek_http.backoff_left(), 300, delta=10)
             notifier._site_next = 0.0
             await notifier.site_check(bot)
             self.assertEqual(len(s.calls), 1)  # пауза: жодного запиту
@@ -541,7 +541,7 @@ class PollSoonTests(DbCase):
             raise ValueError("не віддав жодного будинку")
 
         _, left = await self._urgent_check(side_effect=refused)
-        self.assertGreater(left, 1700)
+        self.assertAlmostEqual(left, 300, delta=10)
         self.assertTrue(await dtek_site.site_blocked())
 
     async def test_request_already_answered_by_running_round(self):

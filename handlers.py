@@ -1028,7 +1028,7 @@ GRP_NONE_LINE = "🏢 ДТЕК · у цього будинку на сайті �
 
 async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str, uid: int | None = None):
     """Спершу довідник (dtek_streets / dtek_houses) — 0 запитів до сайту. Сайт ДТЕК — лише якщо будинку в
-    довіднику немає і сайт не на паузі (після відмови — DTEK_BACKOFF_SEC тиші)."""
+    довіднику немає і сайт не на паузі (після відмови — кілька хвилин тиші)."""
     uid = uid or m.from_user.id
     pid = (await db.place_target(uid))["id"]  # яку з адрес людини ставимо
     res = await dtek_site.lookup_cached(street_q, house)

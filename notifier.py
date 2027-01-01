@@ -665,7 +665,7 @@ async def _answered(street: str, addr_users: list[dict]) -> bool:
 
 async def site_check(bot: Bot):
     """Сайт ДТЕК, «Перевірити адресу» — бережно: раз на 10 хв (під час аварій — 5), лише вулиці з
-    підписниками, 3–5 с між запитами; відмова сайту -> DTEK_BACKOFF_SEC тиші. Людина щойно вказала адресу —
+    підписниками, 3–5 с між запитами; відмова сайту -> пауза (dtek_http.backoff). Людина щойно вказала адресу —
     позапланово (не частіше раза на хвилину). Будинки людей -> особисті пуші; аварії з часом ремонту ->
     group_incidents (send_incidents шле групі одне зведене сповіщення)."""
     global _site_warned, _site_last
@@ -697,7 +697,7 @@ async def site_check(bot: Bot):
             # сайт відповідає, просто по цих вулицях даних не дає — це не «сайт лежить»: планову не відсуваємо
             log.warning("сайт ДТЕК: позапланово без відповіді: %s", ", ".join(streets))
             return
-        await _set_next(time.monotonic() + max(dtek_http.backoff_left(), DTEK_POLL_INTERVAL_SEC))
+        await _set_next(time.monotonic() + (dtek_http.backoff_left() or DTEK_POLL_INTERVAL_SEC))
         log.warning("сайт ДТЕК: перевірка адрес не вдалась: %r", e)
         await health.mark("dtek", False, repr(e))
         await db.kv_set("site_probe", json.dumps({"ok": False, "ts": int(time.time()), "err": str(e)[:80]}, ensure_ascii=False))
@@ -719,7 +719,9 @@ async def site_check(bot: Bot):
         if n := await dtek_site.record_incidents(probe.houses):
             log.info("сайт ДТЕК: нових аварій по чергах: %d", n)
         if regular:
-            await _set_next(started + await poll_interval(addr_users))
+            # сайт відмовив посеред обходу — решта вулиць одразу після паузи
+            usual, left = started + await poll_interval(addr_users), dtek_http.backoff_left()
+            await _set_next(time.monotonic() + left if left else usual)
         if time.monotonic() - _site_warned > 3600 and probe.failed:
             _site_warned = time.monotonic()
             log.warning("сайт ДТЕК: вулиці без відповіді: %s", ", ".join(probe.failed))

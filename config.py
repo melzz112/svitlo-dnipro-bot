@@ -43,7 +43,8 @@ from groups import DEFAULT as GROUPS  # noqa: E402 — типові 1.1 … 6.2;
 # українським IP) у таблиці dtek_streets / dtek_houses; на сервері сайт смикаємо бережно:
 # - лише вулиці, де є підписники (адреси людей, будинки без черги, адреси «⏳ чекає на сайт»);
 # - раз на DTEK_POLL_INTERVAL_SEC (10 хв; під час аварій — DTEK_POLL_FAST_SEC, 5 хв), з паузою DTEK_POLL_PAUSE_MIN…MAX с між запитами;
-# - помилка чи антибот -> DTEK_BACKOFF_SEC тиші (жодного запиту до сайту).
+# - помилка чи антибот -> пауза (жодного запиту до сайту): перша DTEK_BACKOFF_FIRST_SEC, відмовляє поспіль — удвічі
+#   довша, до DTEK_BACKOFF_SEC.
 DTEK_STREETS = _list("DTEK_STREETS")  # додаткові контрольні вулиці (за замовчуванням — жодної)
 DTEK_POLL_INTERVAL_SEC = int(os.getenv("DTEK_POLL_INTERVAL_SEC") or 600)  # спокійно — раз на 10 хв
 # екстрені в місті, у когось із підписників зараз нема світла чи аварія по його черзі — раз на 5 хв
@@ -52,6 +53,7 @@ if os.getenv("DTEK_PROBE_SEC", "").strip() == "0":  # стара змінна: �
     DTEK_POLL_INTERVAL_SEC = 0
 DTEK_POLL_PAUSE_MIN = float(os.getenv("DTEK_POLL_PAUSE_MIN") or 3)
 DTEK_POLL_PAUSE_MAX = float(os.getenv("DTEK_POLL_PAUSE_MAX") or 5)
+DTEK_BACKOFF_FIRST_SEC = int(os.getenv("DTEK_BACKOFF_FIRST_SEC") or 300)  # не менше за DTEK_BROWSER_COOLDOWN_SEC
 DTEK_BACKOFF_SEC = int(os.getenv("DTEK_BACKOFF_SEC") or 1800)
 # HTTP / SOCKS5-проксі для сайту ДТЕК (http://user:pass@host:port), якщо IP сервера заблоковано. Порожньо — напряму.
 # «Липучість» (той самий IP ~30 хв) додається в юзернейм автоматично (sessid у DataImpulse); браузер запускається

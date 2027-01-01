@@ -23,7 +23,7 @@ from html import escape
 
 import dtek_http
 import groups as G
-from config import (DTEK_BACKOFF_SEC, DTEK_POLL_PAUSE_MAX, DTEK_POLL_PAUSE_MIN, DTEK_STREETS, DTEK_SWEEP_FRESH_SEC,
+from config import (DTEK_BACKOFF_FIRST_SEC, DTEK_POLL_PAUSE_MAX, DTEK_POLL_PAUSE_MIN, DTEK_STREETS, DTEK_SWEEP_FRESH_SEC,
                     TZ)
 
 log = logging.getLogger(__name__)
@@ -313,7 +313,7 @@ async def _remember_streets(streets: list[str]):
 
 async def probe(streets: list[str] | None = None, pause: tuple[float, float] | None = None) -> Probe:
     """Сторінка (кукі + csrf) -> по запиту на кожну вулицю з паузою pause (3–5 с) між ними.
-    Перша ж відмова сайту — зупиняємось (далі пауза DTEK_BACKOFF_SEC). Нічого не дав — DtekError/ValueError."""
+    Перша ж відмова сайту — зупиняємось (далі пауза, dtek_http.backoff). Нічого не дав — DtekError/ValueError."""
     streets = list(dict.fromkeys(streets or DTEK_STREETS))
     if not streets:
         raise ValueError("немає вулиць для перевірки")
@@ -371,11 +371,13 @@ def take_urgent(limit: int) -> list[str]:
     return out
 
 
-BLOCK_SEC = DTEK_BACKOFF_SEC  # сайт показав антибот — 30 хв не смикаємо його запитами людей (адреса -> довідник / «чекає»)
+# сайт відмовив — стільки не смикаємо його запитами людей (адреса -> довідник / «чекає»); довшу паузу, коли він
+# відмовляє поспіль, знає dtek_http.backoff_left(), а ця межа переживає перезапуск бота
+BLOCK_SEC = DTEK_BACKOFF_FIRST_SEC
 
 
 async def site_blocked() -> bool:
-    """Сайт зараз на паузі: остання спроба за DTEK_BACKOFF_SEC натрапила на помилку / антибот."""
+    """Сайт зараз на паузі: остання спроба щойно натрапила на помилку / антибот."""
     import db
 
     if dtek_http.backoff_left():

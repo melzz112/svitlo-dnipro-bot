@@ -4,8 +4,9 @@
 Incapsula не відрізняє бота від браузера за «рукостисканням». Напряму або через DTEK_PROXY. Одна сесія на процес: кукі (Incapsula, csrf)
 живуть між запитами, заголовки — як у браузера, AJAX-запити — з X-Requested-With / Origin / Referer.
 
-Бережний режим (сервер): будь-яка помилка чи антибот -> пауза DTEK_BACKOFF_SEC (30 хв), за цей час жоден
-запит до сайту не йде (Backoff піднімається одразу, без мережі). Сідер довідника (scripts/seed_streets.py)
+Бережний режим (сервер): будь-яка помилка чи антибот -> пауза 5 хв (DTEK_BACKOFF_FIRST_SEC), а якщо сайт відмовляє
+поспіль — 10, 20 і до 30 хв (DTEK_BACKOFF_SEC); за цей час жоден запит до сайту не йде (Backoff піднімається одразу,
+без мережі). Сідер довідника (scripts/seed_streets.py)
 ходить з use_backoff=False і сам вирішує, скільки чекати.
 
 Браузерна сесія (DTEK_BROWSER_SESSION_ENABLED): AJAX-ендпоінти хочуть кукі, які Incapsula видає лише після
@@ -46,8 +47,8 @@ from dataclasses import asdict, dataclass, field
 from curl_cffi import CurlError
 from curl_cffi.requests import AsyncSession
 
-from config import (CHROME_EXECUTABLE_PATH, DTEK_BACKOFF_SEC, DTEK_BROWSER_COOLDOWN_SEC, DTEK_BROWSER_SESSION_ENABLED,
-                    DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC, DTEK_PROXY,
+from config import (CHROME_EXECUTABLE_PATH, DTEK_BACKOFF_FIRST_SEC, DTEK_BACKOFF_SEC, DTEK_BROWSER_COOLDOWN_SEC,
+                    DTEK_BROWSER_SESSION_ENABLED, DTEK_BROWSER_TIMEOUT_SEC, DTEK_COOKIE_CACHE, DTEK_COOKIE_TTL_SEC, DTEK_PROXY,
                     DTEK_PROXY_SESS_TTL_MIN)
 
 log = logging.getLogger(__name__)
@@ -81,7 +82,7 @@ class Blocked(DtekError):
 
 
 class Backoff(DtekError):
-    """Після помилки сайт не смикаємо DTEK_BACKOFF_SEC — запит навіть не надсилали."""
+    """Після помилки сайт не смикаємо, поки триває пауза, — запит навіть не надсилали."""
 
 
 PROXY_TRIES = 4  # IP проксі часом рвуть з'єднання; повтор іде новим з'єднанням, зазвичай з іншого IP
@@ -237,6 +238,7 @@ async def _pipe(src, dst):
 _session = None
 _backoff_until = 0.0
 _backoff_reason = ""
+_backoff_n = 0  # скільки пауз поспіль
 
 
 def session():
@@ -572,17 +574,25 @@ def backoff_left() -> float:
     return max(0.0, _backoff_until - time.time())
 
 
-def backoff(reason: str, sec: float | None = None):
-    global _backoff_until, _backoff_reason
-    sec = DTEK_BACKOFF_SEC if sec is None else sec
-    _backoff_until = max(_backoff_until, time.time() + sec)
+def backoff(reason: str):
+    """Сайт відмовив — пауза. Перша коротка: зазвичай не пощастило з одним IP. Відмовив знову менш ніж за
+    DTEK_BACKOFF_SEC після минулої паузи — удвічі довша. Відмови під час паузи — ті самі запити, що були в дорозі."""
+    global _backoff_until, _backoff_reason, _backoff_n, _page
+    if backoff_left():
+        return
+    _backoff_n = _backoff_n + 1 if time.time() - _backoff_until < DTEK_BACKOFF_SEC else 1
+    sec = min(DTEK_BACKOFF_FIRST_SEC * 2 ** (_backoff_n - 1), DTEK_BACKOFF_SEC)
+    _backoff_until = time.time() + sec
     _backoff_reason = reason[:120]
+    # пауза коротша за DTEK_COOKIE_TTL_SEC: без цього після неї пішли б з тією самою сесією, що не спрацювала
+    mark_browser_stale()
+    _page = None
     log.warning("ДТЕК: пауза %d с — %s", sec, _backoff_reason)
 
 
 def clear_backoff():
-    global _backoff_until, _backoff_reason
-    _backoff_until, _backoff_reason = 0.0, ""
+    global _backoff_until, _backoff_reason, _backoff_n
+    _backoff_until, _backoff_reason, _backoff_n = 0.0, "", 0
 
 
 def is_antibot(text: str) -> bool:
@@ -616,6 +626,8 @@ async def request(method: str, url: str, *, data=None, headers=None, tries: int 
             if attempt < tries - 1:
                 await asyncio.sleep(2 + random.random() * 2)
                 continue
+            if use_backoff:  # після паузи — новим з'єднанням, навіть якщо браузер не дасть нової сесії
+                await reset()
             fail(DtekError(f"мережа: {e!r}"))
         status, text = r.status_code, r.text
         if status >= 500 and attempt < tries - 1:

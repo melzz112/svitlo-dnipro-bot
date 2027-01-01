@@ -407,7 +407,7 @@ class CurlTests(BrowserCase):
         with fake_dtek(lambda m, u, f: (200, "<html>not json</html>")) as s:
             with self.assertRaises(dtek_http.Blocked):
                 await dtek_http.ajax({"method": "getHomeNum"}, "tok")
-            self.assertGreater(dtek_http.backoff_left(), 1700)
+            self.assertAlmostEqual(dtek_http.backoff_left(), 300, delta=10)
         self.assertEqual(nd.starts, 1)  # браузер раз на старті; повторний — cooldown 5 хв
         self.assertEqual(len(s.calls), 1)
 

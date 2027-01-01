@@ -136,8 +136,8 @@ class SiteProbeTests(unittest.IsolatedAsyncioTestCase):
         with fake_dtek(lambda m, u, f: (200, '<iframe src="/_Incapsula_Resource">')) as s:
             with self.assertRaises(dtek_http.DtekError):
                 await dtek_site.probe(["вул. Микитинська"])
-            # пауза DTEK_BACKOFF_SEC: наступна спроба не йде в мережу зовсім
-            self.assertGreater(dtek_http.backoff_left(), 1700)
+            # пауза: наступна спроба не йде в мережу зовсім
+            self.assertAlmostEqual(dtek_http.backoff_left(), 300, delta=10)
             n = len(s.calls)
             with self.assertRaises(dtek_http.Backoff):
                 await dtek_site.probe(["вул. Микитинська"])
