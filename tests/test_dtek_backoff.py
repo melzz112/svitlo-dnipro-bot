@@ -87,7 +87,7 @@ class SiteCheckTests(unittest.IsolatedAsyncioTestCase):
     async def test_next_round_right_after_the_pause(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         with fake_dtek(lambda *a: (403, "blocked")), \
-                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro"):
+                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro", DTEK_POLL_INTERVAL_SEC=600):
             await notifier.site_check(AsyncMock())
             self.assertAlmostEqual(notifier._site_next - time.monotonic(), 300, delta=5)
 
@@ -98,7 +98,7 @@ class SiteCheckTests(unittest.IsolatedAsyncioTestCase):
         answers = [(200, {"result": True, "data": {"43": {}}}), (403, "blocked")]
         with fake_dtek(lambda *a: answers.pop(0)), patch.object(dtek_site.asyncio, "sleep", AsyncMock()), \
                 patch.object(dtek_http, "BROWSER_ENABLED", False), \
-                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro"):
+                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro", DTEK_POLL_INTERVAL_SEC=600):
             dtek_http.remember_page("tok")
             await notifier.site_check(AsyncMock())
             self.assertEqual(json.loads(await db.kv_get("site_probe"))["ok"], True)
@@ -107,7 +107,7 @@ class SiteCheckTests(unittest.IsolatedAsyncioTestCase):
     async def test_silent_site_without_a_pause_waits_for_the_usual_round(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         with patch.object(dtek_site, "probe", AsyncMock(side_effect=ValueError("порожньо"))), \
-                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro"):
+                patch.multiple(notifier, _site_next=0.0, SOURCE="dtek", CITY="dnipro", DTEK_POLL_INTERVAL_SEC=600):
             await notifier.site_check(AsyncMock())
             self.assertAlmostEqual(notifier._site_next - time.monotonic(), 600, delta=5)
 

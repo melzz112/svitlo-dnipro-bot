@@ -26,6 +26,7 @@ import dtek_site
 import groups as G
 import honest
 import keyboards as kb
+import live
 import nearby
 import newyear
 import stats
@@ -35,7 +36,7 @@ from parse import clean_chat_text
 from providers import get_schedule_days
 from config import ADMIN_IDS, GAMES_URL, TZ
 from render import caption_fits, day_image, day_text, now_h, svitlofor_image
-from status import _site_group, dark_now, emergency_today, house_block, verdict
+from status import _site_group, check_due, dark_now, emergency_today, house_block, house_seen, verdict
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ router = Router()
 async def ack_early(handler, event: CallbackQuery, data):
     """Відповідаємо на натискання одразу: Telegram чекає ≤15 с, а «Зараз» / «Графік» буває довше (YASNO, сайт).
     Без цього — «query is too old» у логах і «годинник» на кнопці."""
+    live.stop(event.message)  # у цьому повідомленні зараз буде інший екран
     await _ack(event)
     return await handler(event, data)
 
@@ -124,15 +126,16 @@ async def _menu(uid: int) -> str:
 
 
 async def edit(cb: CallbackQuery, text: str, markup):
+    """-> повідомлення, де тепер цей екран."""
     if _has_photo(cb):  # з картинки графіка — на текстовий екран: фото в текст не перетворити, шлемо нове
-        await _replace(cb, cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True))
-        return
+        return await _replace(cb, cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True))
     try:
         await cb.message.edit_text(text, reply_markup=markup, disable_web_page_preview=True)
     except TelegramBadRequest as e:
         if "not modified" not in str(e):
             raise
     await _ack(cb)
+    return cb.message
 
 
 def _has_photo(cb: CallbackQuery) -> bool:
@@ -141,12 +144,13 @@ def _has_photo(cb: CallbackQuery) -> bool:
 
 async def _replace(cb: CallbackQuery, send):
     """Нове повідомлення замість поточного (тексту на фото чи навпаки): спершу шлемо, потім прибираємо старе."""
-    await send
+    msg = await send
     try:
         await cb.message.delete()
     except TelegramBadRequest:
         pass  # старше 48 год — Telegram не дає видалити; лишається вище в чаті
     await _ack(cb)
+    return msg
 
 
 async def edit_photo(cb: CallbackQuery, png: bytes, caption: str, markup):
@@ -390,37 +394,56 @@ def _ago(ts: int) -> str:
 
 @router.callback_query(kb.Nav.filter(F.to == "now"))
 async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
+    began = live.mark()
     arg, pid = kb.split_place(callback_data.arg if callback_data else "", cb.from_user.id)
     if arg == "new":  # з пушу: пуш лишаємо, «Зараз» — окремим повідомленням про адресу цього пуша
         await db.place_open(cb.from_user.id, pid)
 
         async def edit(cb, text, markup):
-            await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+            msg = await cb.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
             await _ack(cb)
+            return msg
     else:
         edit = globals()["edit"]
     u = await _me(cb)
+    if not _no_queue(u) and not (u := await _need_group(cb)):
+        return
     is_admin = cb.from_user.id in ADMIN_IDS
+    asked = int(time.time())
+    due = await check_due(u)
+    msg = await edit(cb, *await _now_screen(u, is_admin, ask=True))
+    if not due:
+        return
+
+    async def ready() -> bool:
+        x = await db.get_user(u["id"])
+        return not x or (await house_seen(x) or {}).get("ts", 0) >= asked or await dtek_site.site_blocked()
+
+    async def render():
+        x = await db.get_user(u["id"])
+        return await _now_screen(x, is_admin) if x and (x["grp"] or _no_queue(x)) else None
+
+    live.watch(getattr(cb, "bot", None), msg, began, ready, render)  # сайт відповість — екран оновиться сам
+
+
+async def _now_screen(u: dict, is_admin: bool, ask: bool = False) -> tuple:
+    """«⚡ Зараз» для адреси u -> (текст, кнопки). ask — людина сама відкрила: старі дані просимо перевірити."""
     whose, tabs = await _whose(u), await _tabs(u)
     tabs["dark"] = {x["id"] for x in tabs["places"] if x["id"] != u["id"] and await _dark(x)}
     if _no_queue(u):  # будинок без черги: лише те, що сайт ДТЕК каже про сам будинок
         clock = datetime.now(TZ).strftime("%H:%M")
-        text = whose + f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=True)}"
-        await edit(cb, text, kb.now_kb(admin=is_admin, ask_dark="🔴" not in text, **tabs))
-        return
-    if not (u := await _need_group(cb)):
-        return
+        text = whose + f"⚡ <b>{_pname(u)} · будинок без черги</b> · {clock}\n\n{await house_block(u, ask=ask)}"
+        return text, kb.now_kb(admin=is_admin, ask_dark="🔴" not in text, **tabs)
     clock = datetime.now(TZ).strftime("%H:%M")
     grps = db.user_groups(u)
     text = whose + f"⚡ <b>{_pname(u)} · {'група' if len(grps) == 1 else 'групи'} {' + '.join(grps)}</b> · {clock}\n\n"
-    house = await house_block(u, ask=True)  # найточніше — що сайт ДТЕК каже саме про твій будинок
+    house = await house_block(u, ask=ask)  # найточніше — що сайт ДТЕК каже саме про твій будинок
     if len(grps) == 1:
         if house:
             text += f"{house}\n\n" + await verdict(u["grp"], _prov(u), brief=True)  # група — коротко, другорядне
         else:
             text += await verdict(u["grp"], _prov(u))
-        await edit(cb, text, kb.now_kb(await _outages_count(u), admin=is_admin, ask_dark="🔴" not in text, **tabs))
-        return
+        return text, kb.now_kb(await _outages_count(u), admin=is_admin, ask_dark="🔴" not in text, **tabs)
     # кілька черг будинку: кожна — однаковим коротким блоком; «у місті екстрені» — один раз унизу
     blocks, city = [], ""
     for g in grps:
@@ -430,8 +453,8 @@ async def now(cb: CallbackQuery, callback_data: kb.Nav | None = None):
     text += (f"{house}\n\n" if house else "") + "\n\n".join(blocks) + "\n\n" + MULTI_WHY
     if city:
         text += f"\n\n{city}"
-    await edit(cb, text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin,
-                                       ask_dark="🔴" not in text, **tabs))
+    return text, kb.now_kb([(g, await _outages_count(u, g)) for g in grps], admin=is_admin,
+                           ask_dark="🔴" not in text, **tabs)
 
 
 async def _dark(u: dict) -> bool:
@@ -1129,7 +1152,7 @@ async def _addr_resolve(m: Message, state: FSMContext, street_q: str, house: str
                 if await dtek_site.site_blocked() else
                 "ℹ️ Чи є зараз світло в будинку — перевіряю на сайті ДТЕК, за хвилину буде в «⚡ Зараз».")
         if not await dtek_site.site_blocked():
-            dtek_site.poll_soon(res.street)  # не чекаємо планової перевірки (5–10 хв)
+            dtek_site.poll_soon(res.street)  # не чекаємо планової перевірки
             await db.kv_set("site_next_ts", str(int(time.time()) + 30))
         await m.answer(
             f"✅ <b>Знайшов!</b>\n🏠 {escape(res.street)}, {escape(h.num)}\n{grp_line}\n{wait}\n\n"

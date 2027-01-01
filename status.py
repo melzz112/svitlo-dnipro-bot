@@ -409,7 +409,7 @@ async def verdict(grp: str, provider: str, brief: bool = False) -> str:
 
 
 # підсумок по групі (оновлюється щохвилини обходом і кожною перевіркою) свіжий весь інтервал опитування + 10 хв
-FRESH_SEC = (DTEK_POLL_INTERVAL_SEC or 15 * 60) + 10 * 60
+FRESH_SEC = max(DTEK_POLL_INTERVAL_SEC or 15 * 60, 10 * 60) + 10 * 60
 ASK_SEC = 5 * 60  # людина відкрила «Зараз», а її будинок перевіряли давніше — показуємо, що є, і перевіряємо ще раз
 
 
@@ -481,10 +481,20 @@ async def house_seen(user: dict) -> dict | None:
     return seen
 
 
+async def check_due(user: dict) -> bool:
+    """Людина дивиться на свій будинок, а сайт про нього питали давно (чи ніколи) — час перевірити позапланово."""
+    import dtek_site
+
+    if not user.get("street") or not user.get("house") or (user.get("provider") or "dtek") != "dtek":
+        return False
+    seen = await house_seen(user) or {}
+    return bool(DTEK_POLL_INTERVAL_SEC) and time.time() - seen.get("ts", 0) > ASK_SEC and not await dtek_site.site_blocked()
+
+
 async def house_block(user: dict, ask: bool = False) -> str | None:
     """Перший блок «Зараз» для того, хто вказав адресу: що сайт ДТЕК каже саме про його будинок.
     Беремо найсвіжіше: перевірку вулиць підписників чи обхід міста. ask — людина сама відкрила «Зараз»:
-    якщо даним понад 5 хв, просимо позапланову перевірку її вулиці (відповідь — за пару хвилин: чекаємо кінця обходу, що йде)."""
+    якщо даним понад 5 хв, просимо позапланову перевірку її вулиці (відповідь покаже live.watch у handlers.now)."""
     import dtek_site
 
     if not user.get("street") or not user.get("house") or (user.get("provider") or "dtek") != "dtek":
@@ -492,18 +502,19 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
     seen = await house_seen(user)
     addr = f"{escape(user['street'])}, {escape(user['house'])}"
     now = datetime.now(TZ)
+    if asked := ask and await check_due(user):
+        dtek_site.poll_soon(user["street"])
     if not seen or now.timestamp() - seen.get("ts", 0) > FRESH_SEC:
         probe = await _site_probe()
         if probe and not probe.get("ok"):  # остання перевірка справді впала
             return f"🏠 <b>{addr}</b>\n⚠️ Сайт ДТЕК зараз не відповідає — дивись нижче за групою"
-        asked = ask and not await dtek_site.site_blocked()
-        if asked:
-            dtek_site.poll_soon(user["street"])
         planned = int(await db.kv_get("site_next_ts") or 0)
         if not planned and probe and DTEK_POLL_INTERVAL_SEC:
             planned = probe["ts"] + DTEK_POLL_INTERVAL_SEC
         left = planned - now.timestamp()
-        if asked or (planned and left <= 90):
+        if asked:
+            when = "перевіряю просто зараз, екран оновиться сам"
+        elif planned and left <= 90:
             when = "перевіряю просто зараз — онови за хвилину"
         elif planned:
             when = f"наступна перевірка ≈ {datetime.fromtimestamp(planned, TZ):%H:%M}"
@@ -515,11 +526,7 @@ async def house_block(user: dict, ask: bool = False) -> str | None:
             return f"🏠 <b>{addr}</b>\n⏳ Востаннє перевіряв на сайті ДТЕК о {ago} — {when}"
         return f"🏠 <b>{addr}</b>\n⏳ Ще не перевіряв на сайті ДТЕК — {when}"
     ago = int(now.timestamp() - seen["ts"]) // 60
-    asked = (ask and DTEK_POLL_INTERVAL_SEC and now.timestamp() - seen["ts"] > ASK_SEC
-             and not await dtek_site.site_blocked())
-    if asked:
-        dtek_site.poll_soon(user["street"])
-    renew = ", оновлюю — глянь за пару хвилин" if asked else ""
+    renew = ", оновлюю — екран зміниться сам" if asked else ""
     checked = f" <i>· {f'{ago} хв тому' if ago else 'щойно'}{renew}</i>"
     hours = await _outage_hours(user["id"], now)
     end = re.match(r"(\d{1,2}:\d{2})(?:\s+(\d{2}\.\d{2}))?", seen.get("end") or "")

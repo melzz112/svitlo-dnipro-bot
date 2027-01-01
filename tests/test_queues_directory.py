@@ -464,6 +464,7 @@ if __name__ == "__main__":
 
 
 class PollIntervalTests(DbCase):
+    @patch.object(notifier, "DTEK_POLL_INTERVAL_SEC", 600)
     async def test_fast_while_outage_calm_otherwise(self):
         await db.set_user(1, grp="14.1", provider="dtek", street="вул. Березинська", house="43")
         users = await db.users_with_address()
